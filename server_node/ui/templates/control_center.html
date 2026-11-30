@@ -1,0 +1,27 @@
+{% extends "admin_base.html" %}
+{# Server Node outgoing Control Center connection. #}
+{% block content %}
+<section class="kpi-grid compact-grid server-node-cc-status-grid">
+  <article class="kpi"><span>Состояние</span><strong class="status-text {{ 'success-text' if node_link_status.online else 'muted' }}">{% if node_link_status.online %}Подключён{% elif node_link_status.enabled %}Нет связи{% else %}Отключён{% endif %}</strong><small>{{ node_link_status.error or 'Исходящее соединение' }}</small></article>
+  <article class="kpi"><span>Регистрация</span><strong>{{ 'Готова' if node_link_status.registered else 'Не выполнена' }}</strong><small>Уникальный токен узла</small></article>
+  <article class="kpi"><span>Последняя синхронизация</span><strong class="small-value" data-timestamp="{{ node_link_status.last_sync or '' }}">{{ node_link_status.last_sync or '—' }}</strong><small>{{ node_link_status.center_url or 'Адрес не задан' }}</small></article>
+</section>
+<section class="panel settings-panel"><div class="panel-header"><div><h2>Идентификаторы узла</h2><p>Используйте Node ID при проверке регистрации в Control Center.</p></div></div><dl class="details-grid"><div><dt>Node ID</dt><dd><code>{{ node_config.node_id }}</code></dd></div><div><dt>Protocol version</dt><dd>{{ protocol_version }}</dd></div><div><dt>Версия Server Node</dt><dd>{{ node_version }}</dd></div></dl></section>
+
+<form class="panel settings-editor" action="/control-center/connect" method="post">
+  <div class="section-header"><div><h2>Подключение к Control Center</h2><p>Эта связь дополнительная. Локальный мониторинг и ограничения работают независимо от неё.</p></div><span class="badge {{ 'success' if node_link_status.online else 'neutral' }}"><span class="status-dot {{ 'success' if node_link_status.online else 'neutral' }}"></span>{% if node_link_status.online %}В сети{% elif node_link_status.enabled %}Ожидание связи{% else %}Выключено{% endif %}</span></div>
+  <div class="settings-edit-grid">
+    <section class="settings-edit-section"><h3>Узел</h3><div class="settings-fields">
+      <label class="field"><span>Название Server Node</span><input type="text" name="node_name" value="{{ node_config.name }}" placeholder="Например, SERVER-01"></label>
+      <label class="field"><span>Адрес Control Center</span><input type="url" name="center_url" value="{{ node_config.center_url }}" placeholder="http://192.168.1.10:8000"></label>
+      <label class="field"><span>Код регистрации</span><input type="password" name="registration_token" placeholder="{% if node_link_status.registered %}Узел зарегистрирован — оставьте пустым{% else %}Введите код из Control Center{% endif %}" autocomplete="new-password"></label>
+    </div></section>
+    <section class="settings-edit-section"><h3>Синхронизация</h3><div class="settings-fields">
+      <label class="field"><span>Интервал, секунд</span><input type="number" name="heartbeat_interval" value="{{ node_config.heartbeat_interval }}" min="5" required></label>
+      <label class="switch-line"><span class="switch"><input type="checkbox" name="verify_tls"{% if node_config.verify_tls %} checked{% endif %}><i></i></span><span><strong>Проверять сертификат HTTPS</strong><small>Отключайте только в изолированной тестовой сети.</small></span></label>
+    </div></section>
+  </div>
+  <div class="settings-actions"><div class="settings-security"><span class="status-dot info"></span><span><strong>Данные кластера не передаются</strong><small>В центр уходят состояние, базы, сеансы и результаты команд.</small></span></div><div class="button-row"><button class="button secondary" type="submit" formaction="/control-center/test">Проверить соединение</button><button class="button primary" type="submit">Подключить</button></div></div>
+</form>
+<form action="/control-center/disconnect" method="post" class="danger-zone"><div><strong>Отключить связь с Control Center</strong><small>Локальная панель, RAS/RAC, ограничения и журнал продолжат работать.</small></div><button class="button danger" type="submit">Отключить</button></form>
+{% endblock %}

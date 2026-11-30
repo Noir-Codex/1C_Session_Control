@@ -1,0 +1,11 @@
+{% extends "admin_base.html" %}
+{% block content %}
+<section class="filter-bar"><label class="search-box grow">{{ icon('search') }}<input type="search" placeholder="Поиск кластера или сервера…" data-table-search="clusters-table"></label></section>
+<section class="panel table-panel"><div class="panel-header"><div><h2>Кластеры локального RAS</h2><p>{{ local_clusters|length }} кластеров обнаружено</p></div></div>
+  <div class="table-scroll"><table id="clusters-table" class="admin-table"><thead><tr><th>Название</th><th>Cluster ID</th><th>RAS-сервер</th><th>Host</th><th class="number">Port</th><th class="number">Базы</th><th class="number">Сеансы</th><th>Статус</th></tr></thead><tbody>
+  {% for item in local_clusters %}{% set cluster = item.cluster %}
+    <tr data-search-text="{{ (cluster.name ~ ' ' ~ cluster.id ~ ' ' ~ item.server_name)|lower }}"><td><a class="primary-link" href="/clusters/{{ item.server_index }}/{{ cluster.id }}">{{ cluster.name or cluster.id }}</a></td><td><code>{{ cluster.id }}</code></td><td>{{ item.server_name }}</td><td>{{ cluster.host or '—' }}</td><td class="number">{{ cluster.port or '—' }}</td><td class="number">{{ item.base_count }}</td><td class="number">{{ item.session_count }}</td><td><span class="badge {{ 'success' if item.online else 'danger' }}">{{ 'Доступен' if item.online else 'Нет связи' }}</span></td></tr>
+  {% else %}<tr><td colspan="8"><div class="empty-state"><strong>Кластеры ещё не получены</strong><span>Проверьте подключение к RAS и вход администратора кластера.</span></div></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

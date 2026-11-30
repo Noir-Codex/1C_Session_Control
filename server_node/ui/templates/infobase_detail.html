@@ -1,0 +1,19 @@
+{% extends "admin_base.html" %}
+{% block content %}
+<a class="back-link" href="/infobases">← Информационные базы</a>
+<section class="panel settings-panel"><div class="panel-header"><div><h2>{{ local_base.name or local_base.id }}</h2><p>Серверная база в кластере {{ local_cluster.name or local_cluster.id }}.</p></div><span class="badge success">Доступна</span></div>
+  <dl class="details-grid">
+    <div><dt>UUID</dt><dd><code>{{ local_base.id }}</code></dd></div><div><dt>Тип</dt><dd>Серверная</dd></div>
+    <div><dt>RAS-сервер</dt><dd>{{ local_server.name }} · {{ local_server.endpoint }}</dd></div><div><dt>Кластер</dt><dd><a class="primary-link" href="/clusters/{{ local_server.index }}/{{ local_cluster.id }}">{{ local_cluster.name or local_cluster.id }}</a></dd></div>
+    <div><dt>Компания</dt><dd>{% if base_view.company_name %}<a class="primary-link" href="/companies/{{ base_view.company_id }}">{{ base_view.company_name }}</a>{% else %}Без компании{% endif %}</dd></div>
+    <div><dt>Активные сеансы</dt><dd>{{ base_view.session_count or 0 }}</dd></div>
+    <div><dt>Контроль лимита</dt><dd>{% if base_view.company_name %}{{ 'Включён' if base_view.enforcement_enabled else 'Выключен' }}{% else %}Не назначен{% endif %}</dd></div>
+  </dl>
+</section>
+<section class="panel table-panel"><div class="panel-header"><div><h2>Активные сеансы</h2><p>Подключения к этой информационной базе.</p></div></div>
+  <div class="table-scroll"><table class="admin-table"><thead><tr><th>Пользователь</th><th>Компьютер</th><th>IP</th><th>Приложение</th><th>Начало</th><th>Действия</th></tr></thead><tbody>
+  {% for session in base_view.sessions %}<tr><td>{{ session.user_name or '—' }}</td><td>{{ session.host or '—' }}</td><td>{{ session.client_ip or '—' }}</td><td>{{ session.app_name or session.app_id or 'Не указано' }}</td><td data-timestamp="{{ session.started_at }}">{{ session.started_at or '—' }}</td><td><a class="button secondary compact" href="/sessions/{{ session.cluster_id }}/{{ session.id }}">Подробнее</a></td></tr>
+  {% else %}<tr><td colspan="6"><div class="empty-state compact"><strong>Активных сеансов нет</strong></div></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

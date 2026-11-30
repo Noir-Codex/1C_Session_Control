@@ -1,0 +1,28 @@
+{% extends "admin_base.html" %}
+{# Server Node local settings. #}
+{% block content %}
+<form class="panel settings-editor server-node-settings-form" action="/settings" method="post">
+  <div class="section-header">
+    <div><h2>Параметры Server Node</h2><p>Подключение к локальному RAS и интервалы мониторинга.</p></div>
+  </div>
+  <div class="server-node-settings-content">
+    <section class="settings-edit-section server-node-ras-settings">
+      <h3>RAS / RAC</h3><p>Параметры локального подключения к серверу 1С.</p>
+      {% if rac_error %}<div class="alert danger server-node-ras-error" role="alert"><span class="alert-icon">!</span><span><strong>Не удалось подключиться к RAS</strong><small>{{ rac_error }}</small></span></div>{% endif %}
+      <div class="server-node-settings-fields">
+        <label class="field server-node-rac-path"><span>Путь к rac.exe</span><input type="text" name="rac_path" value="{{ rac_path }}" required spellcheck="false"></label>
+        <label class="field"><span>Название подключения</span><input type="text" name="ras_name" value="{{ ras_name }}" required></label>
+        <label class="field"><span>Адрес локального RAS</span><input type="text" name="ras_host" value="{{ ras_host }}" required></label>
+        <label class="field"><span>Порт RAS</span><input type="number" name="ras_port" value="{{ ras_port }}" min="1" max="65535" required></label>
+        <label class="field"><span>Интервал опроса сеансов (секунд)</span><input type="number" name="poll_interval_seconds" value="{{ poll_interval_seconds }}" min="0.5" max="60" step="0.5" required></label>
+        <label class="field"><span>Обновление структуры (секунд)</span><input type="number" name="topology_refresh_seconds" value="{{ topology_refresh_seconds }}" min="10" max="3600" required></label>
+      </div>
+      <div class="button-row server-node-settings-buttons"><button class="button secondary" type="submit" formaction="/settings/find-rac">Найти RAC</button><button class="button secondary" type="submit" formaction="/settings/test-ras">Проверить RAS</button></div>
+    </section>
+  </div>
+  <div class="settings-actions server-node-settings-actions">
+    <div class="settings-security"><span class="status-dot info"></span><span><strong>Control Center настраивается отдельно</strong><small><a class="primary-link" href="/control-center">Открыть подключение к Control Center</a></small></span></div>
+    <button class="button primary" type="submit">Сохранить настройки</button>
+  </div>
+</form>
+{% endblock %}

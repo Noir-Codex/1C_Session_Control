@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from web.company_store import AssignedInfobase, CompanyStore, CompanyStoreError
+from shared.company_store import AssignedInfobase, CompanyStore, CompanyStoreError
 
 
 class CompanyStoreTests(unittest.TestCase):

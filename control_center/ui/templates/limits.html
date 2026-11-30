@@ -1,0 +1,44 @@
+{% extends "admin_base.html" %}
+{% block content %}
+<section class="panel table-panel">
+  <div class="panel-header">
+    <div><h2>Политики компаний</h2><p>{{ companies|length }} компаний · глобальный лимит агрегирует серверные и файловые базы</p></div>
+    <label class="search-box">{{ icon('search') }}<input type="search" placeholder="Поиск компании…" data-table-search="limits-table"></label>
+  </div>
+  <div class="table-scroll">
+    <table id="limits-table" class="admin-table">
+      <thead><tr><th>Компания</th><th>Лимит</th><th>Используется</th><th>Свободно</th><th>Режим</th><th>Offline policy</th><th>Настройки</th></tr></thead>
+      <tbody>
+      {% for company in companies %}
+        {% set editable = (company.id|string) in editable_company_ids %}
+        <tr data-search-text="{{ (company.name ~ ' ' ~ company.description)|lower }}">
+          <td><strong>{{ company.name }}</strong>{% if company.description %}<small class="table-subtitle">{{ company.description }}</small>{% endif %}</td>
+          <td class="number">{{ company.session_limit if company.session_limit > 0 else 'Без лимита' }}</td>
+          <td class="number">{{ company.user_session_count }}</td>
+          <td class="number">{{ company.remaining_sessions if company.remaining_sessions is not none else '—' }}</td>
+          <td><span class="badge {{ 'success' if company.mode == 'enforce' else 'warning' if company.mode == 'warn' else 'neutral' }}">{{ {'monitor': 'Мониторинг', 'warn': 'Предупреждение', 'enforce': 'Ограничение'}.get(company.mode, 'Мониторинг') }}</span></td>
+          <td>{{ {'last_policy': 'Последняя политика', 'reserve': 'Резерв', 'deny_new': 'Запрет новых', 'monitor': 'Только мониторинг'}.get(company.offline_policy, 'Последняя политика') }}</td>
+          <td>
+          {% if editable %}
+            <details>
+              <summary class="primary-link">Изменить</summary>
+              <form class="settings-form" action="/limits/{{ company.id }}" method="post">
+                <div class="form-row"><label>Лимит сеансов</label><input type="number" name="session_limit" min="0" max="1000000" value="{{ company.session_limit }}" required></div>
+                <div class="form-row"><label>Режим</label><select name="mode"><option value="monitor"{% if company.mode == 'monitor' %} selected{% endif %}>Мониторинг</option><option value="warn"{% if company.mode == 'warn' %} selected{% endif %}>Предупреждать</option><option value="enforce"{% if company.mode == 'enforce' %} selected{% endif %}>Ограничивать</option></select></div>
+                <div class="form-row"><label>Offline policy</label><select name="offline_policy"><option value="last_policy"{% if company.offline_policy == 'last_policy' %} selected{% endif %}>Разрешать по последней политике</option><option value="reserve"{% if company.offline_policy == 'reserve' %} selected{% endif %}>Использовать резерв</option><option value="deny_new"{% if company.offline_policy == 'deny_new' %} selected{% endif %}>Запрещать новые подключения</option><option value="monitor"{% if company.offline_policy == 'monitor' %} selected{% endif %}>Только мониторинг</option></select></div>
+                <div class="form-row"><label>Время reservation, секунд</label><input type="number" name="reservation_seconds" min="0" max="31536000" value="{{ company.reservation_seconds|default(300) }}" required></div>
+                <div class="form-row top"><label>Исключённые пользователи</label><textarea name="excluded_users">{{ company.excluded_users|join('\n') }}</textarea></div>
+                <div class="form-actions"><button class="button primary" type="submit">Сохранить</button></div>
+              </form>
+            </details>
+          {% else %}<span class="muted" title="Настройка доступна после переноса определения компании в Control Center">Только просмотр</span>{% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7"><div class="empty-state"><strong>Компаний пока нет</strong><span>Создайте компанию и назначьте ей базы, чтобы настроить общие лимиты.</span><a class="button secondary" href="/companies">Открыть компании</a></div></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

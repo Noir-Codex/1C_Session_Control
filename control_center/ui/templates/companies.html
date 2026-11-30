@@ -1,0 +1,43 @@
+{# Control Center central company management: bases may come from any source. #}
+{% extends "admin_base.html" %}
+{% block page_actions %}<button class="button primary" type="button" data-open-dialog="create-company">{{ icon('plus') }}<span>Добавить компанию</span></button>{% endblock %}
+{% block content %}
+<section class="filter-bar">
+  <label class="search-box grow">{{ icon('search') }}<input type="search" placeholder="Поиск компании…" data-table-search="companies-table"></label>
+  <label><span>Статус</span><select data-table-id="companies-table" data-table-filter="status"><option value="">Все статусы</option><option value="success">Норма</option><option value="warning">Предупреждение</option><option value="danger">Ошибка / лимит</option></select></label>
+</section>
+<section class="panel table-panel">
+  <div class="panel-header"><div><h2>Центральные компании и локальные определения</h2><p>{{ companies|length }} компаний · центральная политика объединяет серверные и файловые базы</p></div></div>
+  <div class="table-scroll"><table id="companies-table" class="admin-table company-table">
+    <thead><tr><th>Компания</th><th class="number">Базы</th><th class="number">Server Node</th><th class="number">Client Agent</th><th class="number">Сеансы</th><th class="number">Лимит</th><th class="number">Свободно</th><th class="number">Использование</th><th>Контроль</th><th>Статус</th></tr></thead>
+    <tbody>{% for company in companies %}<tr data-company-row="{{ company.id }}" data-company-source="{{ company.source_node_id or '' }}" data-company-source-name="{{ company.source_server_name or '' }}" data-company-source-host="{{ company.source_server_host or '' }}" data-status="{{ company.status_key }}" data-search-text="{{ (company.name ~ ' ' ~ company.description)|lower }}" data-row-href="/companies/{{ company.id }}" tabindex="0">
+      <td><a class="primary-link" href="/companies/{{ company.id }}">{{ company.name }}</a>{% if company.description %}<small class="muted block">{{ company.description }}</small>{% endif %}{% if company.read_only %}<small class="muted block">Локальная конфигурация {{ company.source_server_name }}</small>{% endif %}</td>
+      <td class="number">{{ company.bases|length }}</td><td class="number">{{ company.server_node_count }}</td><td class="number">{{ company.client_agent_count }}</td>
+      <td class="number" data-company-users>{{ company.user_session_count }}</td><td class="number">{{ company.session_limit if company.session_limit > 0 else '—' }}</td>
+      <td class="number" data-company-remaining>{{ company.remaining_sessions if company.remaining_sessions is not none else '—' }}</td><td class="number">{{ company.usage_percent }}%</td>
+      <td><span class="badge neutral"><span class="status-dot {{ 'success' if company.mode == 'enforce' and company.session_limit > 0 else 'neutral' }}"></span>{{ company.mode_label }}</span></td>
+      <td><span class="badge {{ company.status_key }}" data-company-status><span class="status-dot {{ company.status_key }}"></span>{{ company.status_label }}</span></td>
+    </tr>{% else %}<tr><td colspan="10"><div class="empty-state"><strong>Компании ещё не созданы</strong><span>Создайте общую политику и при желании сразу привяжите базы с нескольких узлов и агентов.</span><button class="button primary" type="button" data-open-dialog="create-company">{{ icon('plus') }}Добавить компанию</button></div></td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="table-footer"><span data-visible-count data-table-id="companies-table">{{ companies|length }} строк</span><label>Строк на странице <select data-page-size="companies-table"><option>25</option><option>50</option><option>100</option></select></label><div class="pagination-controls"><button class="button secondary compact" type="button" data-page-prev="companies-table">Назад</button><span data-page-label="companies-table">1 / 1</span><button class="button secondary compact" type="button" data-page-next="companies-table">Вперёд</button></div></div>
+</section>
+{% endblock %}
+{% block dialogs %}
+<dialog id="create-company" class="modal large"><form action="/companies" method="post">
+  <div class="modal-header"><div><h2>Новая центральная компания</h2><p>Выберите базы с любых Server Node и Client Agent. Назначения можно изменить после создания.</p></div><button class="icon-button" type="button" data-close-dialog aria-label="Закрыть">×</button></div>
+  <div class="modal-body">
+    <label class="field"><span>Название компании *</span><input type="text" name="name" maxlength="120" placeholder="Например, БАМ" required autofocus></label>
+    <label class="field"><span>Описание</span><textarea name="description" maxlength="1000" rows="2" placeholder="Необязательно"></textarea></label>
+    <div class="form-row"><label for="new-company-limit">Лимит пользовательских сеансов</label><div class="field-with-hint"><input id="new-company-limit" type="number" name="session_limit" min="0" max="1000000" value="0" required><small>0 — без ограничения</small></div></div>
+    <label class="field"><span>Режим контроля</span><select name="mode"><option value="monitor">Только мониторинг</option><option value="warn">Предупреждать</option><option value="enforce">Ограничивать</option></select></label>
+    <section class="picker-section"><div class="section-header"><div><h3>Базы компании</h3><p>Можно привязать базы от нескольких источников или пропустить этот шаг.</p></div></div>
+      <div class="modal-tools"><label class="search-box grow">{{ icon('search') }}<input type="search" placeholder="Поиск базы, узла или компьютера…" data-table-search="base-picker"></label><label><span>Источник</span><select data-table-id="base-picker" data-table-filter="source-type"><option value="">Все источники</option><option value="server_node">Server Node</option><option value="client_agent">Client Agent</option></select></label><label><span>Назначение</span><select data-table-id="base-picker" data-table-filter="assignment"><option value="">Все базы</option><option value="unassigned">Не назначены</option><option value="assigned">Уже назначены</option></select></label></div>
+      <div class="table-scroll"><table id="base-picker" class="admin-table"><thead><tr><th class="check-col"></th><th>База</th><th>Тип</th><th>Источник</th><th>Сервер / компьютер</th><th>Компания</th><th>Доступность</th></tr></thead><tbody>
+        {% for base in available_bases %}{% set assigned = base.company_name %}<tr data-search-text="{{ (base.infobase_name ~ ' ' ~ base.server_name ~ ' ' ~ base.base_path ~ ' ' ~ base.company_name)|lower }}" data-source-type="{{ base.source_type }}" data-assignment="{{ 'assigned' if assigned else 'unassigned' }}" class="{{ 'disabled-row' if assigned else '' }}"><td><input type="checkbox" name="base" value="{{ base.key }}"{% if assigned %} disabled{% endif %}></td><td><strong title="{{ base.infobase_name }}">{{ base.infobase_name }}</strong>{% if base.base_path %}<small class="muted block">{{ base.base_path }}</small>{% endif %}</td><td>{{ 'Файловая' if base.source_type == 'client_agent' else 'Серверная' }}</td><td>{{ 'Client Agent' if base.source_type == 'client_agent' else 'Server Node' }}</td><td>{{ base.server_name or base.node_name or base.source_id }}</td><td>{% if assigned %}{{ assigned }}{% else %}<span class="muted">Не назначена</span>{% endif %}</td><td><span class="badge {% if base.online %}success{% elif base.source_status == 'DEGRADED' %}warning{% else %}neutral{% endif %}">{% if base.online %}В сети{% elif base.source_status == 'DEGRADED' %}Нет свежих данных{% else %}Источник офлайн{% endif %}</span></td></tr>
+        {% else %}<tr><td colspan="7"><div class="empty-state compact"><strong>Нет доступных информационных баз</strong><span>Базы появятся после синхронизации Server Node или Client Agent.</span></div></td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
+  </div>
+  <div class="modal-footer"><button class="button secondary" type="button" data-close-dialog>Отмена</button><button class="button primary" type="submit">Создать компанию</button></div>
+</form></dialog>
+{% endblock %}

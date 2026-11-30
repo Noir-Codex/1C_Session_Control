@@ -1,9 +1,9 @@
 import unittest
 
-from config import RasServer
-from web.auth import ClusterCredentials
-from web.company_store import AssignedInfobase, Company
-from web.monitor import MonitorService, application_name, is_user_session
+from server_node.local_config import RasServer
+from shared.auth import ClusterCredentials
+from shared.company_store import AssignedInfobase, Company
+from server_node.monitor import MonitorService, application_name, is_user_session
 
 
 class FakeRac:

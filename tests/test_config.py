@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from config import RasServer, Settings, load_settings, save_settings
+from server_node.local_config import RasServer, Settings, load_settings, save_settings
 
 
 class SettingsPersistenceTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class SettingsPersistenceTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch("config.shutil.which", return_value=str(detected_rac)):
+            with patch("server_node.local_config.shutil.which", return_value=str(detected_rac)):
                 settings = load_settings(config_path)
 
             self.assertEqual(settings.rac_path, detected_rac.resolve())
@@ -47,6 +47,8 @@ class SettingsPersistenceTests(unittest.TestCase):
                 ),),
                 poll_interval_seconds=1.5,
                 topology_refresh_seconds=45,
+                agent_registration_token="registration-code",
+                agent_offline_seconds=75,
             )
 
             save_settings(config_path, settings)
@@ -58,6 +60,8 @@ class SettingsPersistenceTests(unittest.TestCase):
             self.assertEqual(loaded.command_timeout_seconds, 12.5)
             self.assertEqual(loaded.poll_interval_seconds, 1.5)
             self.assertEqual(loaded.topology_refresh_seconds, 45)
+            self.assertEqual(loaded.agent_registration_token, "registration-code")
+            self.assertEqual(loaded.agent_offline_seconds, 75)
             self.assertEqual(loaded.servers[0].name, "Сервер 1С")
             self.assertEqual(loaded.servers[0].endpoint, "127.0.0.1:1545")
             self.assertEqual(loaded.servers[0].cluster_user_env, "SESSION_CONTROL_CLUSTER_USER")

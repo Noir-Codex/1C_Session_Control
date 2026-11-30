@@ -1,6 +1,6 @@
 import unittest
 
-from web.auth import ClusterCredentials, CredentialStore
+from shared.auth import ClusterCredentials, CredentialStore
 
 
 class CredentialStoreTests(unittest.TestCase):

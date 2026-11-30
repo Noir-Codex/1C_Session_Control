@@ -3,3 +3,10 @@ data/
 logs/
 __pycache__/
 *.pyc
+.build-venv/
+build-output/
+dist/
+**/native-ui-qa-temp/
+**/EBWebView/
+**/_MEI*/
+/build-stage*/

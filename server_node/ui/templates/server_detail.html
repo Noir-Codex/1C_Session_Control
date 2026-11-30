@@ -1,0 +1,28 @@
+{% extends "admin_base.html" %}
+{% block content %}
+<a class="back-link" href="/clusters">← Кластеры</a>
+<section class="kpi-grid compact-grid">
+  <article class="kpi"><span>Состояние RAS</span><strong>{{ 'Подключён' if local_server.online else 'Нет связи' }}</strong><small>{{ local_server.error or local_server.endpoint }}</small></article>
+  <article class="kpi"><span>Кластеры</span><strong>{{ local_server.cluster_count }}</strong><small>обнаружено локальным RAC</small></article>
+  <article class="kpi"><span>Информационные базы</span><strong>{{ local_server.base_count }}</strong><small>в {{ local_server.cluster_count }} кластерах</small></article>
+  <article class="kpi"><span>Активные сеансы</span><strong>{{ local_server.session_count }}</strong><small>снимок локального мониторинга</small></article>
+</section>
+<section class="panel settings-panel">
+  <div class="panel-header"><div><h2>Информация о подключении</h2><p>Сведения, фактически доступные локальному RAC.</p></div></div>
+  <dl class="details-grid">
+    <div><dt>Компьютер</dt><dd>{{ local_server.computer_name }}</dd></div>
+    <div><dt>Операционная система</dt><dd>{{ local_server.os_version }}</dd></div>
+    <div><dt>RAS endpoint</dt><dd><code>{{ local_server.endpoint }}</code></dd></div>
+    <div><dt>Версия RAC</dt><dd>{{ rac_version or 'Не удалось определить' }}</dd></div>
+    <div><dt>Последнее обновление</dt><dd data-timestamp="{{ local_server.last_updated or '' }}">{{ local_server.last_updated or 'Нет данных' }}</dd></div>
+  </dl>
+</section>
+<section class="panel table-panel">
+  <div class="panel-header"><div><h2>Кластеры</h2><p>Выберите кластер для просмотра его баз и сеансов.</p></div></div>
+  <div class="table-scroll"><table class="admin-table"><thead><tr><th>Кластер</th><th>ID</th><th>Host</th><th class="number">Port</th><th class="number">Базы</th><th class="number">Сеансы</th></tr></thead><tbody>
+  {% for item in local_server.clusters %}{% set cluster = item.cluster %}
+    <tr><td><a class="primary-link" href="/clusters/{{ local_server.index }}/{{ cluster.id }}">{{ cluster.name or cluster.id }}</a></td><td><code>{{ cluster.id }}</code></td><td>{{ cluster.host or '—' }}</td><td class="number">{{ cluster.port or '—' }}</td><td class="number">{{ item.infobases|length }}</td><td class="number">{{ item.sessions|length }}</td></tr>
+  {% else %}<tr><td colspan="6"><div class="empty-state"><strong>Кластеры пока не получены</strong><span>Проверьте RAS, учетные данные кластера и обновите данные.</span></div></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

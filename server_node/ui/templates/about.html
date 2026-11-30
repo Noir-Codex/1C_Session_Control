@@ -1,0 +1,10 @@
+{% extends "admin_base.html" %}
+{% block content %}
+<section class="panel settings-panel"><div class="panel-header"><div><h2>1C Session Control — Server Node</h2><p>Локальный контроль одного сервера 1С. Состояние RAS и связь с Control Center работают независимо друг от друга.</p></div></div>
+  <dl class="details-grid">
+    <div><dt>Версия</dt><dd>{{ app_version }}</dd></div><div><dt>Build</dt><dd>{{ build_version }}</dd></div><div><dt>Protocol version</dt><dd>{{ protocol_version }}</dd></div>
+    <div><dt>Имя Server Node</dt><dd>{{ node_name }}</dd></div><div><dt>Component ID / Node ID</dt><dd><code>{{ component_id }}</code></dd></div><div><dt>Операционная система</dt><dd>{{ os_version }}</dd></div>
+    <div><dt>Версия RAC</dt><dd>{{ rac_version }}</dd></div><div><dt>Роль приложения</dt><dd>Локальный Server Node</dd></div>
+  </dl>
+</section>
+{% endblock %}

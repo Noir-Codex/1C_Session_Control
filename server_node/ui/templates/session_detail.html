@@ -1,0 +1,22 @@
+{% extends "admin_base.html" %}
+{% block content %}
+<a class="back-link" href="/sessions">← Все сеансы</a>
+<section class="panel settings-panel"><div class="panel-header"><div><h2>{{ session.user_name or 'Сеанс 1С' }}</h2><p>{{ session.infobase_name or session.infobase_id or 'База не указана' }}</p></div><span class="badge {{ 'success' if session.counted else 'neutral' }}">{{ 'Пользовательский сеанс' if session.counted else 'Технический сеанс' }}</span></div>
+  <dl class="details-grid">
+    <div><dt>Компания</dt><dd>{{ session.company_name or 'Без компании' }}</dd></div><div><dt>База</dt><dd>{{ session.infobase_name or '—' }}</dd></div><div><dt>Infobase ID</dt><dd><code>{{ session.infobase_id or '—' }}</code></dd></div>
+    <div><dt>Источник</dt><dd>{{ server_name or 'Локальный RAS' }}</dd></div><div><dt>Кластер</dt><dd><code>{{ session.cluster_id }}</code></dd></div><div><dt>Сеанс ID</dt><dd><code>{{ session.id }}</code></dd></div>
+    <div><dt>Пользователь</dt><dd>{{ session.user_name or '—' }}</dd></div><div><dt>Компьютер</dt><dd>{{ session.host or '—' }}</dd></div><div><dt>IP</dt><dd>{{ session.client_ip or '—' }}</dd></div>
+    <div><dt>Тип приложения</dt><dd>{{ session.app_name or session.app_id or 'Не указан' }}</dd></div><div><dt>Начало</dt><dd data-timestamp="{{ session.started_at }}">{{ session.started_at or '—' }}</dd></div><div><dt>Статус</dt><dd>Активен в последнем снимке</dd></div>
+  </dl>
+</section>
+{% if session.counted %}
+<section class="panel settings-panel"><div class="panel-header"><div><h2>Действия</h2><p>Цель будет заново сверена с RAC перед завершением.</p></div><button class="button danger" type="button" data-open-dialog="terminate-detail">Завершить сеанс</button></div></section>
+{% endif %}
+{% endblock %}
+{% block dialogs %}
+{% if session.counted %}<dialog id="terminate-detail" class="modal small"><form action="/sessions/terminate" method="post">
+  <div class="modal-header"><div><h2>Завершить сеанс?</h2><p>{{ session.user_name }} · {{ session.infobase_name }} · {{ session.host or 'компьютер не указан' }}</p></div><button class="icon-button close-button" type="button" data-close-dialog aria-label="Закрыть">×</button></div>
+  <div class="modal-body"><input type="hidden" name="endpoint" value="{{ session.server_endpoint }}"><input type="hidden" name="cluster_id" value="{{ session.cluster_id }}"><input type="hidden" name="session_id" value="{{ session.id }}"><label class="field"><span>Причина</span><textarea name="reason" maxlength="512" required placeholder="Например, запрос администратора"></textarea></label></div>
+  <div class="modal-footer"><button class="button secondary" type="button" data-close-dialog>Отмена</button><button class="button danger" type="submit">Завершить сеанс</button></div>
+</form></dialog>{% endif %}
+{% endblock %}

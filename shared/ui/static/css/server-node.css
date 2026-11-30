@@ -1,0 +1,145 @@
+/* Server Node only: keep its settings controls aligned without changing the
+   shared Control Center and Client Agent interface. */
+.server-node-settings-form > .section-header {
+  min-height: 76px;
+  align-items: flex-start;
+  padding: 18px 22px;
+}
+.server-node-settings-form > .section-header h2 { margin: 0; }
+.server-node-settings-form > .section-header p { margin-top: 5px; }
+.server-node-settings-content { padding: 0 22px 20px; }
+.server-node-ras-settings { padding: 18px 0 0; }
+.server-node-ras-settings > p { margin-top: 4px; color: var(--text-secondary); font-size: 13px; }
+.server-node-ras-error { margin-top: 16px; }
+.server-node-settings-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 20px;
+  margin-top: 18px;
+}
+.server-node-settings-fields .field { gap: 7px; }
+.server-node-settings-fields .field > span { line-height: 1.35; }
+.server-node-settings-fields input { width: 100%; }
+.server-node-rac-path { grid-column: 1 / -1; }
+.server-node-settings-buttons {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+.server-node-settings-actions {
+  min-height: 76px;
+  padding: 16px 22px;
+}
+.server-node-settings-actions .settings-security { flex: 1; }
+.server-node-settings-actions > .button { min-width: 174px; }
+
+/* Keep long Control Center connection errors inside the local status card. */
+.server-node-cc-status-grid > .kpi {
+  height: auto;
+  min-height: 96px;
+  min-width: 0;
+}
+.server-node-cc-status-grid > .kpi > small {
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.server-node-cc-status-grid > .kpi > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Scoped polish guided by unslop (Damir Sokolovsky, CC BY 4.0). */
+body[data-app-role="server_node"][data-company-id] .header-actions {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.server-node-company-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-soft);
+}
+.server-node-company-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.server-node-company-hero .section-header h2 { font-size: 16px; }
+.server-node-company-hero .limit-value {
+  min-width: 104px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: var(--bg-panel-hover);
+  text-align: center;
+}
+.server-node-offline-help {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: var(--bg-panel-hover);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.server-node-offline-help summary {
+  color: var(--text-primary);
+  cursor: pointer;
+  font-weight: 500;
+}
+.server-node-offline-help ul { display: grid; gap: 6px; margin: 10px 0; padding-left: 20px; }
+.server-node-offline-help li strong { color: var(--text-primary); font-weight: 500; }
+.server-node-offline-help > small { display: block; color: var(--text-muted); }
+
+@media (max-width: 1439px) {
+  body[data-app-role="server_node"][data-company-id] .page-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  body[data-app-role="server_node"][data-company-id] .page-heading { flex: 1 0 100%; }
+  body[data-app-role="server_node"][data-company-id] .header-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .server-node-company-actions { margin-left: auto; }
+}
+@media (max-width: 700px) {
+  body[data-app-role="server_node"][data-company-id] .header-actions [data-refresh-button] span { display: inline; }
+  .server-node-company-actions {
+    width: 100%;
+    margin-left: 0;
+    padding: 8px 0 0;
+    border-top: 1px solid var(--border-soft);
+    border-left: 0;
+  }
+  .server-node-company-action-buttons {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .server-node-company-action-buttons .button { justify-content: center; }
+  .server-node-company-hero .section-header { align-items: flex-start; }
+}
+
+@media (max-width: 800px) {
+  .server-node-settings-content { padding-right: 16px; padding-left: 16px; }
+  .server-node-settings-fields { gap: 14px; }
+  .server-node-settings-actions { padding-right: 16px; padding-left: 16px; }
+}
+@media (max-width: 600px) {
+  .server-node-settings-form > .section-header { padding: 16px; }
+  .server-node-settings-fields { grid-template-columns: 1fr; }
+  .server-node-rac-path { grid-column: auto; }
+  .server-node-settings-buttons { align-items: stretch; flex-direction: column; }
+  .server-node-settings-buttons .button { width: 100%; }
+  .server-node-settings-actions { align-items: stretch; flex-direction: column; }
+  .server-node-settings-actions > .button { width: 100%; }
+}

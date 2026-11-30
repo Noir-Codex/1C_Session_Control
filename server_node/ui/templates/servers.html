@@ -1,0 +1,21 @@
+{% extends "admin_base.html" %}
+{% block content %}
+<section class="panel table-panel">
+  <div class="panel-header"><div><h2>Локальные серверы 1С</h2><p>RAS-адреса, которые опрашивает этот Server Node.</p></div></div>
+  <div class="table-scroll"><table class="admin-table">
+    <thead><tr><th>RAS-сервер</th><th>Компьютер</th><th>IP / адрес</th><th>ОС</th><th>Версия RAC</th><th class="number">Кластеры</th><th class="number">Базы</th><th class="number">Сеансы</th><th>Статус</th></tr></thead>
+    <tbody>
+    {% for server in local_servers %}
+      <tr data-search-text="{{ (server.name ~ ' ' ~ server.computer_name ~ ' ' ~ server.endpoint)|lower }}">
+        <td><a class="primary-link" href="/servers/{{ server.index }}">{{ server.name }}</a></td>
+        <td>{{ server.computer_name }}</td><td><code>{{ server.endpoint }}</code></td><td>{{ server.os_version }}</td><td>{{ rac_version or '—' }}</td>
+        <td class="number">{{ server.cluster_count }}</td><td class="number">{{ server.base_count }}</td><td class="number">{{ server.session_count }}</td>
+        <td><span class="badge {{ 'success' if server.online else 'danger' }}"><span class="status-dot {{ 'success' if server.online else 'danger' }}"></span>{{ 'Подключён' if server.online else 'Нет связи' }}</span></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="9"><div class="empty-state"><strong>RAS-сервер не настроен</strong><span>Укажите локальный адрес RAS и путь к rac.exe в настройках Server Node.</span><a class="button primary" href="/settings">Открыть настройки</a></div></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}

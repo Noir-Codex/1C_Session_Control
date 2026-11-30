@@ -1,0 +1,11 @@
+# Control Center не подключается к RAS напрямую.
+# Этот файл относится только к центральному приложению.
+log_file = "logs/control-center.log"
+admin_username = "admin"
+admin_password = "admin"
+agent_registration_token = ""
+component_offline_seconds = 60
+bind_host = "127.0.0.1"
+port = 8000
+tls_certfile = ""
+tls_keyfile = ""

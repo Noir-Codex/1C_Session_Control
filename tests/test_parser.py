@@ -1,6 +1,6 @@
 import unittest
 
-from onec.parser import decode_windows_output, parse_records
+from server_node.onec.parser import decode_windows_output, parse_records
 
 
 class ParserTests(unittest.TestCase):

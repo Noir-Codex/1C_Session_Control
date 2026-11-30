@@ -1,0 +1,55 @@
+{# Control Center node detail. #}
+{% extends "admin_base.html" %}
+{% block content %}
+<a class="back-link" href="/nodes">{{ icon('arrow-left') }}Серверные узлы</a>
+<section class="panel node-detail-panel" data-component-detail="server_node" data-component-id="{{ node.id }}" data-component-snapshot='{{ {'state': node.state, 'online': node.online, 'last_error': node.last_error, 'snapshot': node.snapshot}|tojson }}'>
+  <div class="panel-header node-detail-panel-header">
+    <div>
+      <h2>{{ node.name }}</h2>
+      <p>{{ node.hostname }} · {{ node.os_type }} {{ node.os_version }} · {{ node.architecture }} · версия {{ node.node_version }}</p>
+    </div>
+    <div class="node-detail-header-controls">
+      <span class="badge {{ 'success' if node.state == 'ONLINE' else 'danger' if node.state in ['ERROR', 'DEGRADED'] else 'neutral' }}" data-component-status>
+        <span class="status-dot {{ 'success' if node.state == 'ONLINE' else 'danger' if node.state in ['ERROR', 'DEGRADED'] else 'neutral' }}"></span>{{ node.status }}
+      </span>
+      <div class="node-detail-action-group">
+        {% if node.enabled %}
+        <form action="/nodes/{{ node.id }}/disable" method="post" onsubmit="return confirm('Отключить Server Node? Центр перестанет отправлять ему команды.')">
+          <button class="button secondary" type="submit">Отключить узел</button>
+        </form>
+        {% else %}
+        <form action="/nodes/{{ node.id }}/enable" method="post">
+          <button class="button primary" type="submit">Включить узел</button>
+        </form>
+        {% endif %}
+        <form action="/nodes/{{ node.id }}/deregister" method="post" onsubmit="return confirm('Удалить регистрацию Server Node? Узел потеряет доступ к Control Center.')">
+          <button class="button danger" type="submit">Удалить регистрацию</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="agent-facts node-detail-facts">
+    <span><small>IP-адрес</small><strong>{{ node.ip_address or '—' }}</strong></span>
+    <span><small>Кластеры</small><strong data-component-field="clusters">{{ node.cluster_count }}</strong></span>
+    <span><small>Базы</small><strong data-component-field="bases">{{ node.base_count }}</strong></span>
+    <span><small>Сеансы</small><strong data-component-field="sessions">{{ node.session_count }}</strong></span>
+    <span><small>Последняя связь</small><strong data-component-last-seen data-timestamp="{{ node.last_seen }}">{{ node.last_seen }}</strong></span>
+  </div>
+</section>
+<div class="alert warning" data-component-stale{% if node.online %} hidden{% endif %}><span class="alert-icon">!</span><span><strong>Снимок устарел</strong><small>Server Node не в сети. Показаны последние полученные данные.</small></span></div>
+{% if node.last_error %}<div class="alert danger"><span class="alert-icon">!</span><span><strong>Ошибка узла</strong><small>{{ node.last_error }}</small></span></div>{% endif %}
+<section class="panel table-panel node-detail-table-panel">
+  <div class="panel-header node-detail-section-header">
+    <div><h2>Кластеры и базы</h2><p>Данные получены локальным Server Node через RAS/RAC.</p></div>
+    <form action="/nodes/{{ node.id }}/commands" method="post" class="node-detail-refresh-form">
+      <input type="hidden" name="command_type" value="refresh_state">
+      <button class="button secondary" type="submit">Запросить состояние</button>
+    </form>
+  </div>
+  <div class="table-scroll"><table class="admin-table"><thead><tr><th>RAS</th><th>Кластер</th><th class="number">Базы</th><th class="number">Сеансы</th></tr></thead><tbody>{% for item in node_clusters %}<tr><td><code>{{ item.endpoint }}</code></td><td><strong>{{ item.cluster.name or item.cluster.id }}</strong></td><td class="number">{{ item.infobases|length }}</td><td class="number">{{ item.sessions|length }}</td></tr>{% else %}<tr><td colspan="4">Кластеры пока не обнаружены.</td></tr>{% endfor %}</tbody></table></div>
+</section>
+<section class="panel table-panel"><div class="panel-header"><div><h2>Активные сеансы</h2><p>Команды выполняются непосредственно этим Server Node.</p></div></div><div class="table-scroll"><table class="admin-table dense"><thead><tr><th>База</th><th>Пользователь</th><th>Компьютер</th><th>Приложение</th><th>Начало</th><th>Команда</th></tr></thead><tbody>
+{% for session in node_sessions %}<tr><td>{{ session.infobase_name or session.infobase_id }}</td><td><strong>{{ session.user_name or '—' }}</strong></td><td>{{ session.host or '—' }}</td><td>{{ session.app_name }}</td><td><span data-timestamp="{{ session.started_at }}">{{ session.started_at }}</span></td><td><button class="button danger compact" type="button" data-open-dialog="terminate-node-session-{{ loop.index }}">Завершить</button></td></tr>
+{% else %}<tr><td colspan="6">Активных сеансов нет.</td></tr>{% endfor %}</tbody></table></div>
+{% for session in node_sessions %}<dialog id="terminate-node-session-{{ loop.index }}" class="modal small"><form action="/nodes/{{ node.id }}/commands" method="post"><div class="modal-header"><div><h2>Завершить сеанс?</h2><p>{{ session.infobase_name or session.infobase_id or 'База не указана' }}</p></div><button class="icon-button" type="button" data-close-dialog aria-label="Закрыть">×</button></div><div class="modal-body"><dl class="detail-list"><dt>Пользователь</dt><dd>{{ session.user_name or '—' }}</dd><dt>Компьютер</dt><dd>{{ session.host or '—' }}</dd><dt>Источник</dt><dd>{{ node.name }}</dd><dt>Начало</dt><dd>{{ session.started_at or '—' }}</dd></dl><label class="field"><span>Причина</span><input type="text" name="reason" maxlength="500" required></label><input type="hidden" name="command_type" value="terminate_session"><input type="hidden" name="endpoint" value="{{ session.endpoint }}"><input type="hidden" name="cluster_id" value="{{ session.cluster_id }}"><input type="hidden" name="base_id" value="{{ session.infobase_id or session.base_id or '' }}"><input type="hidden" name="session_id" value="{{ session.id or session.session_id }}"><input type="hidden" name="target_id" value="{{ node.id }}"></div><div class="modal-footer"><button class="button secondary" type="button" data-close-dialog>Отмена</button><button class="button danger" type="submit">Завершить сеанс</button></div></form></dialog>{% endfor %}</section>
+{% endblock %}

@@ -1,0 +1,20 @@
+{% extends "admin_base.html" %}
+{% block content %}
+<section class="filter-bar">
+  <label class="search-box grow">{{ icon('search') }}<input type="search" placeholder="Поиск базы, сервера или компании…" data-table-search="infobases-table"></label>
+  <label><span>Компания</span><select data-table-filter="company"><option value="">Все компании</option>{% for company in companies %}<option value="{{ company.name|lower }}">{{ company.name }}</option>{% endfor %}<option value="unassigned">Без компании</option></select></label>
+  <label><span>Состояние</span><select data-table-filter="status"><option value="">Все</option><option value="available">Доступна</option><option value="offline">Нет данных</option></select></label>
+</section>
+<section class="panel table-panel"><div class="panel-header"><div><h2>Информационные базы</h2><p>{{ local_bases|length }} серверных баз получено от RAS.</p></div></div>
+  <div class="table-scroll"><table id="infobases-table" class="admin-table"><thead><tr><th>База</th><th>Тип</th><th>Источник</th><th>Сервер / кластер</th><th>Компания</th><th class="number">Активные сеансы</th><th>Контроль</th><th>Статус</th></tr></thead><tbody>
+  {% for base in local_bases %}
+    {% set assigned_company = base.company_name or 'unassigned' %}
+    <tr data-search-text="{{ (base.infobase_name ~ ' ' ~ base.server_name ~ ' ' ~ base.cluster_name ~ ' ' ~ base.company_name)|lower }}" data-company="{{ assigned_company|lower }}" data-status="available">
+      <td><a class="primary-link" href="/infobases/{{ base.server_index }}/{{ base.cluster_id }}/{{ base.infobase_id }}">{{ base.infobase_name }}</a></td><td>Серверная</td><td>Server Node</td><td>{{ base.server_name }} · {{ base.cluster_name }}</td>
+      <td>{% if base.company_name %}<a class="primary-link" href="/companies/{{ base.company_id }}">{{ base.company_name }}</a>{% else %}<span class="badge warning">Без компании</span>{% endif %}</td>
+      <td class="number">{{ base.session_count }}</td><td>{% if base.company_name %}{{ 'Включён' if base.enforcement_enabled else 'Выключен' }}{% else %}—{% endif %}</td><td><span class="badge success"><span class="status-dot success"></span>Доступна</span></td>
+    </tr>
+  {% else %}<tr><td colspan="8"><div class="empty-state"><strong>Информационные базы ещё не получены</strong><span>Проверьте подключение к RAS и обновите данные.</span><a class="button secondary" href="/settings">Открыть настройки</a></div></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

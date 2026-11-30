@@ -1,0 +1,42 @@
+﻿{% extends "admin_base.html" %}
+{# Control Center settings. #}
+{% block content %}
+<form class="panel settings-editor" action="/settings" method="post">
+  <div class="section-header">
+    <div><h2>Параметры Control Center</h2><p>Сетевые параметры применяются после перезапуска службы.</p></div>
+    <button class="button primary" type="submit">Сохранить настройки</button>
+  </div>
+  <div class="settings-edit-grid">
+    <section class="settings-edit-section">
+      <h3>Администратор</h3><p>Учётная запись для входа в центральную панель.</p>
+      <div class="settings-fields">
+        <label class="field"><span>Имя пользователя</span><input type="text" name="admin_username" value="{{ admin_username }}" required autocomplete="username"></label>
+        <label class="field"><span>Новый пароль</span><input type="password" name="admin_password" placeholder="Оставьте пустым, чтобы не менять" autocomplete="new-password"></label>
+        <label class="field"><span>Файл журнала</span><input type="text" name="log_file" value="{{ log_file }}" required spellcheck="false"></label>
+      </div>
+    </section>
+    <section class="settings-edit-section">
+      <h3>Состояние компонентов</h3><p>Через какое время узел или агент без heartbeat считается отключённым.</p>
+      <div class="settings-fields"><label class="field"><span>Не в сети через, секунд</span><input type="number" name="component_offline_seconds" value="{{ component_offline_seconds }}" min="15" step="1" required></label></div>
+    </section>
+    <section class="settings-edit-section">
+      <h3>Сеть и HTTPS</h3><p>По умолчанию Control Center доступен только на этом компьютере. Для удалённых узлов укажите сетевой адрес и TLS-сертификат.</p>
+      <div class="settings-fields">
+        <label class="field"><span>Адрес прослушивания</span><input type="text" name="bind_host" value="{{ bind_host }}" required spellcheck="false" autocomplete="off"></label>
+        <label class="field"><span>Порт</span><input type="number" name="port" value="{{ port }}" min="1" max="65535" required></label>
+        <label class="field"><span>Файл TLS-сертификата</span><input type="text" name="tls_certfile" value="{{ tls_certfile }}" spellcheck="false" autocomplete="off"></label>
+        <label class="field"><span>Файл TLS-ключа</span><input type="text" name="tls_keyfile" value="{{ tls_keyfile }}" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <p class="muted">Сетевой адрес без пары сертификат/ключ будет отклонён. Укажите конкретное DNS-имя или IP из SAN сертификата; wildcard-адреса не принимаются. Узлы должны подключаться по HTTPS.</p>
+    </section>
+  </div>
+  <section class="server-settings">
+    <div class="server-settings-header"><div><h3>Регистрация Client Agent</h3><p>Код вводится на компьютерах с файловыми базами 1С.</p></div></div>
+    <div class="settings-fields"><label class="field"><span>Код регистрации клиентских агентов</span><input type="password" name="agent_registration_token" value="{{ agent_registration_token }}" required autocomplete="new-password"></label></div>
+  </section>
+  <div class="settings-actions">
+    <div class="settings-security"><span class="status-dot info"></span><span><strong>Новый пароль можно задать в поле выше</strong><small>Не менее 12 символов. Пустое поле оставляет текущий пароль.</small></span></div>
+    <button class="button primary" type="submit">Сохранить настройки</button>
+  </div>
+</form>
+{% endblock %}
