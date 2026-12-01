@@ -7,6 +7,151 @@
   const isCompanyListPage = body.dataset.page === 'companies' && !body.dataset.companyId;
   const isNodeListPage = isControlCenter && body.dataset.page === 'nodes' && !document.querySelector('[data-component-detail]');
   const isAgentListPage = isControlCenter && body.dataset.page === 'agents' && !document.querySelector('[data-component-detail]');
+  const ensureToastStack = () => {
+    let stack = document.querySelector('[data-toast-stack]');
+    if (!stack) {
+      stack = document.createElement('div');
+      stack.className = 'toast-stack';
+      stack.dataset.toastStack = 'true';
+      stack.setAttribute('role', 'region');
+      stack.setAttribute('aria-label', 'Уведомления');
+      stack.setAttribute('aria-live', 'polite');
+      stack.setAttribute('aria-relevant', 'additions text');
+      body.appendChild(stack);
+    }
+    const pageBody = document.querySelector('.page-body');
+    if (pageBody && stack.parentElement !== pageBody) pageBody.prepend(stack);
+    return stack;
+  };
+
+  const prefersReducedMotion = () =>
+    Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  const dismissToast = toast => {
+    if (!toast?.isConnected) return;
+    if (prefersReducedMotion()) {
+      toast.remove();
+      return;
+    }
+    toast.classList.add('toast-hiding');
+    window.setTimeout(() => toast.remove(), 180);
+  };
+
+  // Automatic page reloads (new sessions, component changes) must not replay
+  // the same notification: remember recently shown keys for this tab.
+  const TOAST_REPEAT_WINDOW_MS = 15000;
+  const MAX_VISIBLE_TOASTS = 3;
+  const recentToastKeys = () => {
+    try {
+      const value = JSON.parse(window.sessionStorage.getItem('sessionControlRecentToasts') || '{}');
+      return value && typeof value === 'object' ? value : {};
+    } catch (_error) {
+      return {};
+    }
+  };
+  const toastShownRecently = key => {
+    if (!key) return false;
+    const now = Date.now();
+    const recent = recentToastKeys();
+    Object.keys(recent).forEach(item => { if (now - Number(recent[item]) > TOAST_REPEAT_WINDOW_MS) delete recent[item]; });
+    const repeated = Object.prototype.hasOwnProperty.call(recent, key);
+    recent[key] = now;
+    try {
+      window.sessionStorage.setItem('sessionControlRecentToasts', JSON.stringify(recent));
+    } catch (_error) {
+      // Storage may be unavailable; the visible-stack check still applies.
+    }
+    return repeated;
+  };
+
+  const mountToast = (toast, duration = 5500, {allowRepeat = false} = {}) => {
+    const stack = ensureToastStack();
+    const duplicate = toast.dataset.toastKey
+      ? [...stack.querySelectorAll('.alert')].find(item => item.dataset.toastKey === toast.dataset.toastKey)
+      : null;
+    if (duplicate) return duplicate;
+    if (toastShownRecently(toast.dataset.toastKey) && !allowRepeat) {
+      toast.remove();
+      return null;
+    }
+    const visible = [...stack.querySelectorAll('.alert:not(.toast-hiding)')];
+    visible.slice(0, Math.max(0, visible.length - MAX_VISIBLE_TOASTS + 1)).forEach(item => item.remove());
+    toast.classList.add('toast');
+    let close = toast.querySelector('.toast-dismiss');
+    if (!close) {
+      close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'toast-dismiss';
+      close.textContent = '×';
+      close.setAttribute('aria-label', 'Закрыть уведомление');
+      toast.appendChild(close);
+    }
+    close.addEventListener('click', () => dismissToast(toast));
+    stack.appendChild(toast);
+    if (prefersReducedMotion()) toast.classList.remove('toast-enter');
+    else window.requestAnimationFrame(() => toast.classList.remove('toast-enter'));
+
+    let remaining = duration;
+    let timer = 0;
+    let startedAt = 0;
+    const startTimer = () => {
+      if (timer || !toast.isConnected || toast.matches(':hover') || toast.contains(document.activeElement)) return;
+      startedAt = Date.now();
+      timer = window.setTimeout(() => dismissToast(toast), Math.max(0, remaining));
+    };
+    const pauseTimer = () => {
+      if (!timer) return;
+      window.clearTimeout(timer);
+      timer = 0;
+      remaining = Math.max(0, remaining - (Date.now() - startedAt));
+    };
+    toast.addEventListener('pointerenter', pauseTimer);
+    toast.addEventListener('pointerleave', startTimer);
+    toast.addEventListener('focusin', pauseTimer);
+    toast.addEventListener('focusout', event => {
+      if (!toast.contains(event.relatedTarget)) startTimer();
+    });
+    startTimer();
+    return toast;
+  };
+
+  const showToast = (message, type = 'info', duration = null, options = {}) => {
+    const kind = ['success', 'warning', 'danger', 'info'].includes(type) ? type : 'info';
+    const toast = document.createElement('div');
+    toast.className = 'alert ' + kind + ' toast-enter';
+    toast.dataset.toastKey = `${kind}:${String(message || '').trim()}`;
+    toast.setAttribute('role', kind === 'danger' ? 'alert' : 'status');
+    const icon = document.createElement('span');
+    icon.className = 'alert-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = kind === 'success' ? '✓' : kind === 'danger' ? '!' : 'i';
+    const content = document.createElement('span');
+    content.textContent = String(message || '');
+    toast.append(icon, content);
+    return mountToast(toast, duration || (kind === 'danger' ? 8500 : 5500), options);
+  };
+
+  window.sessionControlToast = showToast;
+  const flashInUrl = ['message', 'error', 'invitation_flash']
+    .some(key => new URL(location.href).searchParams.has(key));
+  document.querySelectorAll('[data-transient-toast]').forEach(toast => {
+    const icon = toast.querySelector('.alert-icon');
+    const message = [...toast.children].find(node => node !== icon)?.textContent?.trim() || toast.textContent.trim();
+    toast.dataset.toastKey = `${toast.classList.contains('danger') ? 'danger' : 'success'}:${message}`;
+    // A flash in the URL is the result of the action just performed; the same
+    // text rendered again without it is a replay and stays hidden.
+    mountToast(toast, toast.classList.contains('danger') ? 8500 : 5500, {allowRepeat: flashInUrl});
+  });
+  const cleanFlashUrl = () => {
+    const url = new URL(location.href);
+    const hadFlash = ['message', 'error', 'invitation_flash'].some(key => url.searchParams.has(key));
+    if (!hadFlash) return;
+    url.searchParams.delete('message');
+    url.searchParams.delete('error');
+    url.searchParams.delete('invitation_flash');
+    history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  };
+  cleanFlashUrl();
   const initialNodeIds = [...document.querySelectorAll('[data-component-row="server_node"]')]
     .map(row => row.dataset.componentId).sort().join('|');
   const initialAgentIds = [...document.querySelectorAll('[data-component-row="client_agent"]')]
@@ -28,7 +173,7 @@
           : (isControlCenter ? 'Ожидание данных от компонентов' : 'Получение данных');
     });
     document.querySelectorAll('[data-last-updated]').forEach(label => {
-      label.textContent = updatedAt ? `Обновлено: ${new Date(updatedAt).toLocaleTimeString()}` : 'Ожидание первого ответа';
+      label.textContent = updatedAt ? `Обновлено: ${new Date(updatedAt).toLocaleTimeString('ru-RU')}` : 'Ожидание первого ответа';
     });
   };
 
@@ -102,6 +247,14 @@
       });
       row.dataset.filterMatch = String(matchesSearch && matchesFilters);
     });
+    if (table.id === 'base-picker') {
+      const emptyRow = table.querySelector('[data-base-picker-empty]');
+      const emptyMessage = emptyRow?.querySelector('[data-base-picker-empty-message]');
+      const dataRows = [...table.querySelectorAll('tbody tr[data-base-picker-row]')];
+      const hasMatch = dataRows.some(row => row.dataset.filterMatch !== 'false');
+      if (emptyMessage && dataRows.length && !hasMatch) emptyMessage.textContent = 'По заданным условиям базы не найдены.';
+      else if (emptyMessage && dataRows.length && hasMatch) emptyMessage.textContent = '';
+    }
     const pageControl = document.querySelector(`[data-page-label="${CSS.escape(table.id)}"]`);
     if (pageControl && resetPage) pageControl.dataset.currentPage = '1';
     paginateTable(table);
@@ -175,8 +328,267 @@
     });
   });
 
+  const syncDialogScrollLock = () => {
+    const open = Boolean(document.querySelector('dialog[open]'));
+    body.classList.toggle('dialog-open', open);
+    document.documentElement.classList.toggle('dialog-open', open);
+  };
+  const basePicker = document.getElementById('base-picker');
+  const updateBasePicker = bases => {
+    if (!basePicker?.tBodies[0]) return 0;
+    const bodyRows = basePicker.tBodies[0];
+    const emptyRow = bodyRows.querySelector('[data-base-picker-empty]') || document.createElement('tr');
+    const previousSelection = new Map([...bodyRows.querySelectorAll('input[name="base"]')]
+      .map(input => [input.value, input.checked]));
+    const staleAssignedRows = [...bodyRows.querySelectorAll('tr[data-base-stale="true"]')];
+    const companyId = String(body.dataset.companyId || '');
+    const companyName = String(body.dataset.companyName || '');
+    const localOnly = body.dataset.basePickerLocalOnly === 'true';
+    const sourceNodeId = String(body.dataset.companySourceNode || '');
+    const keys = new Set();
+    const rows = [];
+
+    const addCell = (row, value, className = '') => {
+      const cell = document.createElement('td');
+      if (className) cell.className = className;
+      cell.textContent = value || '—';
+      row.appendChild(cell);
+      return cell;
+    };
+    const statusFor = (base, assignable, assignedHere) => {
+      const state = String(base.source_status || '').toUpperCase();
+      if (assignable) return ['success', 'Доступна'];
+      if (assignedHere) return ['neutral', 'Уже назначена; можно снять привязку'];
+      if (state === 'DISABLED') return ['warning', 'Узел отключён в Control Center'];
+      if (state === 'DEGRADED' || state === 'ERROR') return ['warning', 'Нет свежих данных'];
+      return ['neutral', 'Источник офлайн'];
+    };
+
+    (Array.isArray(bases) ? bases : []).forEach(base => {
+      if (!base || !base.key) return;
+      if (localOnly && !(base.source_type === 'server_node' && String(base.source_id || '') === sourceNodeId)) return;
+      const key = String(base.key);
+      keys.add(key);
+      const row = document.createElement('tr');
+      const sourceType = String(base.source_type || 'server_node');
+      const name = String(base.infobase_name || base.base_id || base.infobase_id || 'База');
+      const sourceName = String(base.server_name || base.node_name || base.source_id || '—');
+      const basePath = String(base.base_path || '');
+      const companyIdMatches = Boolean(companyId) && base.company_id !== undefined && base.company_id !== null
+        && String(base.company_id) === companyId;
+      const assignedHere = companyIdMatches || (
+        (base.company_id === undefined || base.company_id === null)
+        && Boolean(base.company_name) && String(base.company_name) === companyName
+      );
+      const assignedElsewhere = Boolean(base.company_name) && !assignedHere;
+      const assignable = base.assignable === undefined ? Boolean(base.online) : Boolean(base.assignable);
+      const wasSelected = previousSelection.has(key) ? previousSelection.get(key) : assignedHere;
+      const checked = !assignedElsewhere && Boolean(wasSelected);
+      const stale = !assignable;
+      row.dataset.basePickerRow = 'true';
+      row.dataset.baseKey = key;
+      row.dataset.searchText = `${name} ${sourceName} ${base.company_name || ''} ${basePath}`.toLocaleLowerCase();
+      row.dataset.sourceType = sourceType;
+      row.dataset.assignment = base.company_name ? 'assigned' : 'unassigned';
+      if (stale) row.dataset.baseStale = 'true';
+      if (assignedElsewhere || (stale && !assignedHere)) row.classList.add('disabled-row');
+
+      const checkboxCell = document.createElement('td');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.name = 'base';
+      checkbox.value = key;
+      checkbox.checked = checked;
+      checkbox.disabled = assignedElsewhere || (stale && !assignedHere);
+      checkboxCell.appendChild(checkbox);
+      row.appendChild(checkboxCell);
+
+      const nameCell = document.createElement('td');
+      const nameLabel = document.createElement('strong');
+      nameLabel.title = name;
+      nameLabel.textContent = name;
+      nameCell.appendChild(nameLabel);
+      if (basePath) {
+        const pathLabel = document.createElement('small');
+        pathLabel.className = 'muted block';
+        pathLabel.textContent = basePath;
+        nameCell.appendChild(pathLabel);
+      }
+      row.appendChild(nameCell);
+      addCell(row, sourceType === 'client_agent' ? 'Файловая' : 'Серверная');
+      addCell(row, sourceType === 'client_agent' ? 'Client Agent' : 'Server Node');
+      addCell(row, sourceName);
+
+      const companyCell = document.createElement('td');
+      if (assignedHere) {
+        const badge = document.createElement('span');
+        badge.className = 'badge info';
+        badge.textContent = 'Текущая компания';
+        companyCell.appendChild(badge);
+      } else if (assignedElsewhere) companyCell.textContent = String(base.company_name);
+      else {
+        const unassigned = document.createElement('span');
+        unassigned.className = 'muted';
+        unassigned.textContent = 'Не назначена';
+        companyCell.appendChild(unassigned);
+      }
+      row.appendChild(companyCell);
+
+      const availabilityCell = document.createElement('td');
+      const [statusClass, statusText] = statusFor(base, assignable, assignedHere);
+      const statusBadge = document.createElement('span');
+      statusBadge.className = `badge ${statusClass}`;
+      statusBadge.textContent = statusText;
+      availabilityCell.appendChild(statusBadge);
+      row.appendChild(availabilityCell);
+      rows.push(row);
+    });
+
+    staleAssignedRows.forEach(row => {
+      const key = row.dataset.baseKey || row.querySelector('input[name="base"]')?.value || '';
+      if (key && !keys.has(key)) {
+        keys.add(key);
+        rows.push(row);
+      }
+    });
+
+    emptyRow.dataset.basePickerEmpty = 'true';
+    emptyRow.hidden = rows.length > 0;
+    bodyRows.replaceChildren(...rows, emptyRow);
+    const emptyMessage = emptyRow.querySelector('[data-base-picker-empty-message]');
+    if (emptyMessage) emptyMessage.textContent = localOnly
+      ? 'Этот Server Node ещё не передал список баз.'
+      : 'Server Node и Client Agent ещё не передали список баз.';
+    filterTable(basePicker);
+    return rows.length;
+  };
+
+  let basePickerRequest = null;
+  const refreshBasePicker = async () => {
+    if (!basePicker || basePickerRequest) return basePickerRequest;
+    const dialog = basePicker.closest('dialog');
+    const status = dialog?.querySelector('[data-base-picker-status]');
+    const submit = dialog?.querySelector('button[type="submit"]');
+    if (status) {
+      status.hidden = false;
+      status.classList.remove('error');
+      status.textContent = 'Обновляем список баз…';
+    }
+    if (submit) submit.disabled = true;
+    basePickerRequest = (async () => {
+      try {
+        const response = await fetch('/api/dashboard', {cache: 'no-store'});
+        if (response.status === 401) { location.reload(); return; }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        updateBasePicker(data.available_bases || []);
+        if (status) {
+          status.hidden = true;
+          status.textContent = '';
+        }
+      } catch (_error) {
+        if (status) {
+          status.hidden = false;
+          status.classList.add('error');
+          status.textContent = 'Не удалось обновить список. Показаны данные, полученные при открытии страницы.';
+        }
+        if (!basePicker.tBodies[0].querySelector('tr[data-base-picker-row]')) {
+          const empty = basePicker.tBodies[0].querySelector('[data-base-picker-empty]');
+          if (empty) empty.hidden = false;
+          const message = empty?.querySelector('[data-base-picker-empty-message]');
+          if (message) message.textContent = 'Не удалось получить список баз. Повторите открытие окна.';
+        }
+      } finally {
+        basePickerRequest = null;
+        if (submit) submit.disabled = false;
+      }
+    })();
+    return basePickerRequest;
+  };
+
+  const openDialog = dialog => {
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    syncDialogScrollLock();
+    if (dialog.id === 'assign-bases') refreshBasePicker();
+  };
+
+  window.sessionControlOpenDialog = openDialog;
+
+  const controlModeDescriptions = {
+    monitor: 'Показывает использование лимита. Автоматическое завершение сеансов выключено.',
+    warn: 'При достижении лимита система показывает предупреждение. Автоматическое завершение сеансов выключено.',
+    enforce: isControlCenter ? 'При превышении лимита Control Center передаёт ограничение назначенным Server Node и Client Agent для завершения лишних сеансов.' : 'При превышении лимита Server Node завершает лишние сеансы в базах этой компании на своём сервере.',
+  };
+  document.querySelectorAll('[data-control-mode-select]').forEach(select => {
+    const hint = select.closest('.field-with-hint')?.querySelector('[data-control-mode-help]');
+    if (!hint) return;
+    const updateHint = () => {
+      hint.textContent = controlModeDescriptions[select.value] || controlModeDescriptions.monitor;
+    };
+    select.addEventListener('change', updateHint);
+    updateHint();
+  });
+
+  const offlinePolicyDescriptions = {
+    last_policy: 'При потере связи продолжает действовать последняя полученная политика.',
+    reserve: 'Ограничение действует в течение срока резерва после потери связи.',
+    deny_new: 'При потере связи завершаются только новые сеансы.',
+    monitor: 'При потере связи сеансы автоматически не завершаются.',
+  };
+  document.querySelectorAll('[data-offline-policy-select]').forEach(select => {
+    const hint = select.closest('.field-with-hint')?.querySelector('[data-offline-policy-help]');
+    if (!hint) return;
+    const updateHint = () => {
+      hint.textContent = offlinePolicyDescriptions[select.value] || offlinePolicyDescriptions.last_policy;
+    };
+    select.addEventListener('change', updateHint);
+    updateHint();
+  });
+
+  const copyText = async value => {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch (_error) {
+        // Fall through to the local selection-based copy path.
+      }
+    }
+    const activeElement = document.activeElement;
+    const field = document.createElement('textarea');
+    field.value = value;
+    field.setAttribute('readonly', '');
+    field.style.position = 'fixed';
+    field.style.left = '-10000px';
+    field.style.top = '0';
+    document.body.appendChild(field);
+    field.select();
+    field.setSelectionRange(0, value.length);
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch (_error) {
+      copied = false;
+    }
+    field.remove();
+    if (activeElement instanceof HTMLElement) activeElement.focus({preventScroll: true});
+    return copied;
+  };
+
+  document.querySelectorAll('[data-copy-text]').forEach(button => {
+    button.addEventListener('click', async () => {
+      const copied = await copyText(button.dataset.copyText || '');
+      showToast(
+        copied ? 'Код скопирован в буфер обмена.' : 'Не удалось скопировать код. Выделите его и скопируйте вручную.',
+        copied ? 'success' : 'danger',
+        null,
+        {allowRepeat: true},
+      );
+    });
+  });
   document.querySelectorAll('[data-open-dialog]').forEach(button => {
-    button.addEventListener('click', () => document.getElementById(button.dataset.openDialog)?.showModal());
+    button.addEventListener('click', () => openDialog(document.getElementById(button.dataset.openDialog)));
   });
   document.querySelectorAll('[data-close-dialog]').forEach(button => {
     button.addEventListener('click', () => button.closest('dialog')?.close());
@@ -253,6 +665,8 @@
       const scopes = document.querySelectorAll(`[data-company-row="${company.id}"], body[data-company-id="${company.id}"]`);
       scopes.forEach(scope => {
         scope.querySelectorAll('[data-company-users]').forEach(node => node.textContent = company.user_session_count);
+        scope.querySelectorAll('[data-company-limit]').forEach(node => node.textContent = company.session_limit > 0 ? company.session_limit : '∞');
+        scope.querySelectorAll('[data-company-mode-label]').forEach(node => node.textContent = company.mode_label || company.mode || '—');
         scope.querySelectorAll('[data-company-server-nodes]').forEach(node => node.textContent = company.server_node_count);
         scope.querySelectorAll('[data-company-client-agents]').forEach(node => node.textContent = company.client_agent_count);
         scope.querySelectorAll('[data-company-remaining]').forEach(node => node.textContent = company.remaining_sessions ?? '—');
@@ -452,7 +866,7 @@
       const actions = addTextCell(row, ''); actions.className = 'actions-cell';
       const detailId = `session-details-live-${dialogSuffix}`;
       const detailButton = document.createElement('button'); detailButton.type = 'button'; detailButton.className = 'button secondary compact'; detailButton.textContent = 'Подробнее';
-      detailButton.addEventListener('click', () => document.getElementById(detailId)?.showModal());
+      detailButton.addEventListener('click', () => openDialog(document.getElementById(detailId)));
       actions.appendChild(detailButton);
       const entries = [
         ['Компания', session.company_name || 'Не назначена'],
@@ -469,7 +883,7 @@
       if (canTerminate && session.counted) {
         const terminateId = `terminate-session-live-${dialogSuffix}`;
         const terminateButton = document.createElement('button'); terminateButton.type = 'button'; terminateButton.className = 'button danger compact'; terminateButton.textContent = 'Завершить';
-        terminateButton.addEventListener('click', () => document.getElementById(terminateId)?.showModal());
+        terminateButton.addEventListener('click', () => openDialog(document.getElementById(terminateId)));
         actions.appendChild(terminateButton);
         const route = appRole === 'control_center'
           ? '/sessions/terminate'
@@ -501,6 +915,7 @@
   const componentStatusKey = component => {
     const state = String(component.state || '').toUpperCase();
     if (['ERROR', 'DEGRADED'].includes(state)) return 'danger';
+    if (state === 'OFFLINE') return 'warning';
     return component.online ? 'success' : 'neutral';
   };
 
@@ -559,6 +974,174 @@
     return [...document.querySelectorAll('form')].some(formIsDirty);
   };
 
+  const syncCompanyControlForm = company => {
+    const form = document.querySelector('#settings .settings-form');
+    if (!form) return false;
+    const values = {
+      session_limit: company.session_limit,
+      mode: company.mode,
+      offline_policy: company.offline_policy,
+      reservation_seconds: company.reservation_seconds,
+      excluded_users: Array.isArray(company.excluded_users) ? company.excluded_users.join('\n') : company.excluded_users,
+    };
+    Object.entries(values).forEach(([name, value]) => {
+      if (value === undefined || value === null) return;
+      const control = form.elements.namedItem(name);
+      if (!(control instanceof HTMLElement) || !('value' in control)) return;
+      const unchanged = control instanceof HTMLSelectElement
+        ? [...control.options].every(option => option.selected === option.defaultSelected)
+        : control.value === control.defaultValue;
+      if (!unchanged) return;
+      const next = String(value);
+      control.value = next;
+      control.defaultValue = next;
+      if (control instanceof HTMLSelectElement) {
+        [...control.options].forEach(option => { option.defaultSelected = option.value === next; });
+      }
+      control.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+    return true;
+  };
+
+  const syncCompanySummary = company => {
+    const limit = Number(company.session_limit || 0);
+    const users = Number(company.user_session_count || 0);
+    const userCount = document.querySelector('[data-company-users]');
+    const limitValue = document.querySelector('[data-company-limit]');
+    const progress = document.querySelector('[data-company-progress]');
+    const remaining = document.querySelector('[data-company-remaining]');
+    const ignored = document.querySelector('[data-company-ignored]');
+    const mode = document.querySelector('[data-company-mode-label]');
+    const overLimit = document.querySelector('[data-company-over-limit]');
+    if (userCount) userCount.textContent = String(users);
+    if (limitValue) limitValue.textContent = limit > 0 ? String(limit) : '∞';
+    if (progress) {
+      progress.max = limit > 0 ? limit : 1;
+      progress.value = users;
+      progress.className = `limit-progress ${company.status_key || 'success'}`;
+    }
+    if (remaining) remaining.textContent = company.remaining_sessions ?? 'без ограничения';
+    if (ignored && company.ignored_session_count !== undefined) ignored.textContent = String(company.ignored_session_count);
+    if (mode && company.mode_label) mode.textContent = company.mode_label;
+    if (overLimit) overLimit.hidden = !Boolean(company.over_limit);
+    document.querySelectorAll('[data-company-status]').forEach(status => {
+      setBadge(status, company.status_key || 'neutral', company.status_label || 'Норма');
+    });
+  };
+
+  const commandStatusLabels = {
+    pending: 'Ожидает', delivered: 'Доставлена', completed: 'Выполнена', failed: 'Ошибка',
+  };
+  const commandStatusClass = status =>
+    status === 'completed' ? 'success' : status === 'failed' ? 'danger' : status === 'delivered' ? 'info' : 'neutral';
+  const nodeStateNeedsWarning = node => {
+    const state = String(node.state || node.node_state || '').toUpperCase();
+    return ['OFFLINE', 'ERROR', 'DEGRADED', 'DISABLED', 'DETACHED'].includes(state) || node.online === false;
+  };
+  const updateCommandRow = command => {
+    const commandList = pendingCommandWatch?.target ? document.querySelector(`[data-node-command-list="${CSS.escape(String(pendingCommandWatch.target))}"]`) : document;
+    const row = commandList?.querySelector(`[data-node-command-id="${CSS.escape(String(command.id))}"]`);
+    if (!row) return null;
+    row.dataset.commandStatus = String(command.status || 'pending');
+    const status = row.querySelector('[data-command-status-label]');
+    if (status) {
+      setBadge(
+        status,
+        command.status_class || commandStatusClass(command.status),
+        command.status_label || commandStatusLabels[command.status] || command.status || 'Ожидает',
+      );
+    }
+    const result = row.querySelector('[data-command-result]');
+    if (result && (command.result_display !== undefined || command.result !== undefined)) {
+      result.textContent = command.result_display || command.result || '—';
+    }
+    return row;
+  };
+  const companyCommandId = body.dataset.pendingCommandId || '';
+  const nodeCommandId = body.dataset.nodeCommandWatch || (document.querySelector('[data-node-command-list]')
+    ? new URLSearchParams(location.search).get('command_id') || ''
+    : '');
+  const pendingCommandWatch = companyCommandId
+    ? {id: companyCommandId, target: body.dataset.pendingCommandTarget || '', kind: 'company', done: false}
+    : nodeCommandId
+      ? {id: nodeCommandId, target: body.dataset.nodeId || '', kind: 'node', done: false}
+      : null;
+  const findNodeCommand = data => {
+    const nodes = data.server_nodes || [];
+    const target = pendingCommandWatch?.target;
+    const candidates = target ? nodes.filter(item => String(item.id) === String(target)) : nodes;
+    for (const node of candidates) {
+      const command = (node.commands || []).find(item => String(item.id) === String(pendingCommandWatch.id));
+      if (command) return {command, node};
+    }
+    return null;
+  };
+  const clearCommandTracking = () => {
+    if (pendingCommandWatch?.kind === 'company') {
+      delete body.dataset.pendingCommandId;
+      delete body.dataset.pendingCommandTarget;
+    } else {
+      delete body.dataset.nodeCommandWatch;
+    }
+    const url = new URL(location.href);
+    url.searchParams.delete('command_id');
+    url.searchParams.delete('target_id');
+    url.searchParams.delete('pending_command_id');
+    url.searchParams.delete('pending_command_target');
+    history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  };
+  if (pendingCommandWatch?.kind === 'node') {
+    const row = document.querySelector(`[data-node-command-id="${CSS.escape(String(pendingCommandWatch.id))}"]`);
+    if (row) {
+      row.classList.add('command-row-watched');
+      row.setAttribute('aria-current', 'true');
+      window.setTimeout(() => row.scrollIntoView({block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth'}), 0);
+    }
+  }
+  const updatePendingCommandWatch = data => {
+    if (!pendingCommandWatch || pendingCommandWatch.done) return;
+    const match = findNodeCommand(data);
+    if (!match) return;
+    const {command, node} = match;
+    const displayCommand = command;
+    const row = updateCommandRow(displayCommand);
+    if (row && pendingCommandWatch.kind === 'node') {
+      row.classList.add('command-row-watched');
+      row.setAttribute('aria-current', 'true');
+    }
+    if (!['completed', 'failed'].includes(String(command.status || '').toLowerCase())) return;
+    if (pendingCommandWatch.kind === 'company' && command.command_type === 'update_company' && command.status === 'completed') {
+      const completedAt = Date.parse(command.completed_at || '');
+      const snapshotAt = Date.parse(node.last_seen || '');
+      if (Number.isFinite(completedAt) && Number.isFinite(snapshotAt) && snapshotAt <= completedAt) return;
+    }
+    pendingCommandWatch.done = true;
+    const succeeded = String(command.status).toLowerCase() === 'completed';
+    const detail = String(displayCommand.result_display || displayCommand.result || (succeeded ? 'Команда выполнена.' : 'Узел сообщил об ошибке без подробностей.'));
+    const result = command.status_label && command.status_label !== detail ? `${command.status_label}. ${detail}` : detail;
+    const staleRefreshState = succeeded && (
+      command.status_class === 'warning'
+      || (command.command_type === 'refresh_state' && nodeStateNeedsWarning(node))
+    );
+    if (pendingCommandWatch.kind === 'company' && succeeded) {
+      const company = (data.companies || []).find(item => String(item.id) === String(body.dataset.companyId));
+      if (company) {
+        if (command.command_type === 'update_company' && !userIsWorking()) {
+          clearCommandTracking();
+          const url = new URL(location.href);
+          url.searchParams.set('message', `Команда ${command.id}: ${result}`.slice(0, 500));
+          location.replace(`${url.pathname}${url.search}${url.hash}`);
+          return;
+        }
+        syncCompanySummary(company);
+        syncCompanyControlForm(company);
+      } else if (!userIsWorking()) {
+        window.setTimeout(() => location.reload(), 500);
+      }
+    }
+    showToast(`Команда ${command.id}: ${result}`, !succeeded ? 'danger' : staleRefreshState ? 'warning' : 'success', 8500);
+    clearCommandTracking();
+  };
   const applyPendingSnapshotReload = () => {
     const detail = document.querySelector('[data-component-detail][data-pending-snapshot-signature]');
     if (!detail || userIsWorking()) return false;
@@ -569,10 +1152,22 @@
   };
 
   document.addEventListener('submit', event => {
-    if (event.target instanceof HTMLFormElement) event.target.dataset.submitting = 'true';
-  }, true);
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return;
+    if (form.dataset.submitting === 'true') {
+      event.preventDefault();
+      return;
+    }
+    form.dataset.submitting = 'true';
+    form.setAttribute('aria-busy', 'true');
+    form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach(button => {
+      button.disabled = true;
+    });
+  });
   document.addEventListener('close', event => {
-    if (event.target instanceof HTMLDialogElement) window.setTimeout(applyPendingSnapshotReload, 0);
+    if (!(event.target instanceof HTMLDialogElement)) return;
+    syncDialogScrollLock();
+    window.setTimeout(applyPendingSnapshotReload, 0);
   }, true);
 
   const updateComponentRows = data => {
@@ -608,12 +1203,10 @@
     if (!component) return false;
     const status = detail.querySelector('[data-component-status]');
     if (status) setBadge(status, componentStatusKey(component), component.status || (component.online ? 'Онлайн' : 'Не в сети'));
-    const lastSeen = detail.querySelector('[data-component-last-seen]');
-    if (lastSeen) {
+    detail.querySelectorAll('[data-component-last-seen]').forEach(lastSeen => {
       lastSeen.dataset.timestamp = component.last_seen || '';
       lastSeen.textContent = formatTimestamp(component.last_seen);
-    }
-    const fields = {
+    });    const fields = {
       clusters: component.cluster_count,
       bases: component.base_count,
       sessions: component.session_count,
@@ -622,8 +1215,26 @@
       const node = detail.querySelector(`[data-component-field="${key}"]`);
       if (node && value !== undefined) node.textContent = value;
     });
-    const stale = detail.querySelector('[data-component-stale]');
-    if (stale) stale.hidden = Boolean(component.online);
+    const componentState = String(component.state || '').toUpperCase();
+    const disabledByCenter = componentState === 'DISABLED';
+    const detachedByNode = componentState === 'DETACHED';
+    const disabledNotice = detail.parentElement?.querySelector('[data-component-disabled]');
+    if (disabledNotice) disabledNotice.hidden = !disabledByCenter;
+    const detachedNotice = detail.parentElement?.querySelector('[data-component-detached]');
+    if (detachedNotice) detachedNotice.hidden = !detachedByNode;
+    const stale = detail.parentElement?.querySelector('[data-component-stale]');
+    if (stale) stale.hidden = Boolean(component.online) || disabledByCenter || detachedByNode;
+    document.querySelectorAll('[data-refresh-state-button]').forEach(button => {
+      button.disabled = disabledByCenter || detachedByNode;
+    });
+    if (kind === 'server_node') (component.commands || []).forEach(command => updateCommandRow(command));
+    const diagnosticError = String(component.last_error || '').trim();
+    const diagnosticErrorRow = detail.querySelector('[data-component-last-error]');
+    const diagnosticNoError = detail.querySelector('[data-component-no-error]');
+    const diagnosticErrorText = detail.querySelector('[data-component-last-error-text]');
+    if (diagnosticErrorRow) diagnosticErrorRow.hidden = !diagnosticError;
+    if (diagnosticNoError) diagnosticNoError.hidden = Boolean(diagnosticError);
+    if (diagnosticErrorText) diagnosticErrorText.textContent = diagnosticError;
     const signature = componentSignature(kind, component);
     if (signature !== detail.dataset.componentSnapshotSignature) {
       detail.dataset.pendingSnapshotSignature = signature;
@@ -648,6 +1259,7 @@
       if (response.status === 401) { location.reload(); return; }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
+      updatePendingCommandWatch(data);
       if (data.available_bases.length !== initialBaseCount) { location.reload(); return; }
       if (isNodeListPage) {
         const currentNodeIds = (data.server_nodes || []).map(item => String(item.id)).sort().join('|');

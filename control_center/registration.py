@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
+import threading
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +16,41 @@ def _now() -> datetime:
 
 def _hash(code: str) -> str:
     return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+class InvitationFlashStore:
+    """Keep a generated invitation code in memory for one short-lived page load."""
+
+    def __init__(self, *, lifetime_seconds: int = 300, max_entries: int = 1000) -> None:
+        self._lifetime_seconds = max(30, int(lifetime_seconds))
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.Lock()
+        self._items: dict[str, tuple[float, dict[str, object]]] = {}
+
+    def _prune(self, now: float) -> None:
+        expired = [key for key, (expires_at, _value) in self._items.items() if expires_at <= now]
+        for key in expired:
+            self._items.pop(key, None)
+
+    def create(self, value: dict[str, object]) -> str:
+        key = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            if len(self._items) >= self._max_entries:
+                oldest = min(self._items, key=lambda item: self._items[item][0])
+                self._items.pop(oldest, None)
+            self._items[key] = (now + self._lifetime_seconds, dict(value))
+        return key
+
+    def consume(self, key: str) -> dict[str, object] | None:
+        if not key:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            item = self._items.pop(key, None)
+        return dict(item[1]) if item is not None else None
 
 
 class RegistrationCodeStore:

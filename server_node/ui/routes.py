@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+from datetime import datetime
 import logging
 import os
 import platform
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -27,8 +29,9 @@ from server_node.onec.rac import (
     classify_rac_message,
     probe_ras_endpoint,
 )
-from server_node.communication import validate_center_url
-from server_node.storage import NodeConfig
+from server_node.communication import NodeApiClient, NodeApiError, validate_center_url
+from server_node.paths import data_dir
+from server_node.storage import NodeConfig, load_json, save_json
 from shared import PROTOCOL_VERSION
 from shared.auth import ClusterCredentials
 from shared.ui.routes import (
@@ -239,9 +242,6 @@ def validate_live_session_target(
     """Confirm the target still belongs to this local RAS and matches the UI row."""
     if not endpoint or endpoint != allowed_endpoint or not cluster_id or not session_id:
         raise ValueError("Цель сеанса не принадлежит этому Server Node")
-    clusters = rac.list_clusters(endpoint)
-    if sum(1 for item in clusters if _record_value(item, "cluster") == cluster_id) != 1:
-        raise ValueError("Кластер изменился или больше не доступен. Обновите список")
     sessions = rac.list_sessions(endpoint, cluster_id, username, password)
     matches = [item for item in sessions if _session_id(item) == session_id]
     if len(matches) != 1:
@@ -821,6 +821,65 @@ def _probe_control_center(url: str, verify_tls: bool) -> str:
         raise ValueError(f"Control Center недоступен: {exc}") from exc
 
 
+def _read_node_link_status(request: Request) -> dict[str, object]:
+    node_link = getattr(request.app.state, "node_link", None)
+    provider = getattr(node_link, "status", None)
+    if not callable(provider):
+        return {}
+    try:
+        status = provider()
+    except Exception:
+        log.exception("Не удалось прочитать состояние связи Server Node с Control Center")
+        return {}
+    return status if isinstance(status, dict) else {}
+
+
+def _public_center_url(value: object) -> str:
+    """Hide userinfo, query values, and fragments from the status API."""
+    try:
+        parsed = urllib.parse.urlsplit(str(value or ""))
+        if not parsed.scheme or not parsed.hostname:
+            return ""
+        host = parsed.hostname
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        if parsed.port is not None:
+            host = f"{host}:{parsed.port}"
+        return urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+    except ValueError:
+        return ""
+
+
+def _safe_node_link_status(request: Request, raw: dict[str, object] | None = None) -> dict[str, object]:
+    status = raw if raw is not None else _read_node_link_status(request)
+    try:
+        config = NodeConfig.load(request.app.state.config_path)
+        secrets = (config.node_token, config.registration_token, config.cluster_password)
+    except Exception:
+        secrets = ()
+
+    def safe_text(value: object, limit: int = 2000) -> str:
+        text = str(value or "")
+        for secret in secrets:
+            if secret:
+                text = text.replace(secret, "[redacted]")
+        return text[:limit]
+
+    node_enabled = status.get("node_enabled", True)
+    return {
+        "online": status.get("online") is True,
+        "enabled": status.get("enabled") is True,
+        "registered": status.get("registered") is True,
+        # Older Control Centers did not return this field; retain the
+        # compatibility default used by NodeLinkManager.status().
+        "node_enabled": node_enabled if isinstance(node_enabled, bool) else True,
+        "state_message": safe_text(status.get("state_message")),
+        "error": safe_text(status.get("error")),
+        "last_sync": safe_text(status.get("last_sync"), 128) or None,
+        "center_url": _public_center_url(status.get("center_url")),
+    }
+
+
 @router.get("/control-center", response_class=HTMLResponse, include_in_schema=False)
 async def control_center_page(request: Request) -> HTMLResponse:
     config = NodeConfig.load(request.app.state.config_path)
@@ -837,6 +896,14 @@ async def control_center_page(request: Request) -> HTMLResponse:
             "node_version": VERSION,
         },
     )
+
+
+@router.get("/api/control-center/status", tags=["service"])
+async def control_center_status(request: Request) -> dict[str, object]:
+    if current_credentials(request) is None:
+        raise HTTPException(status_code=401, detail="Требуется локальный вход администратора")
+    raw = await run_in_threadpool(_read_node_link_status, request)
+    return _safe_node_link_status(request, raw)
 
 
 @router.get("/central-monitoring", include_in_schema=False)
@@ -859,6 +926,13 @@ async def connect_control_center(request: Request) -> RedirectResponse:
         url = validate_center_url(url)
         if interval < 5:
             raise ValueError("Интервал синхронизации должен быть не меньше 5 секунд")
+        status_provider = getattr(request.app.state.node_link, "status", None)
+        link_status = status_provider() if callable(status_provider) else {}
+        if link_status.get("authorization_rejected") and not code:
+            raise ValueError(
+                "Control Center больше не принимает сохранённый ключ Server Node. "
+                "Создайте новый одноразовый код в Control Center и введите его для повторной регистрации"
+            )
         if code:
             config.registration_token = code
             config.node_token = ""
@@ -907,10 +981,66 @@ async def disconnect_control_center(request: Request) -> RedirectResponse:
     if current_credentials(request) is None:
         return redirect(error="Требуется локальный вход администратора", path="/control-center")
     config = NodeConfig.load(request.app.state.config_path)
+    # Notify Control Center first, then stop the link, so the center shows a
+    # deliberate disconnection instead of a "component not responding" error.
+    notified, notify_error = await run_in_threadpool(_notify_center_detach, config, credentials_name(request))
     config.center_enabled = False
     await run_in_threadpool(config.save, request.app.state.config_path)
     await run_in_threadpool(request.app.state.node_link.stop)
+    status_path = data_dir() / "status.json"
+    status = load_json(status_path, {})
+    if not isinstance(status, dict):
+        status = {}
+    status.update({
+        "online": False,
+        "error": "",
+        "node_enabled": status.get("node_enabled", True),
+        "state_message": "Связь с Control Center отключена на Server Node. Локальный мониторинг продолжает работать.",
+        "authorization_rejected": False,
+        "center_notified": notified,
+    })
+    save_json(status_path, status)
+    if notified:
+        return redirect(
+            message="Связь с Control Center отключена. Центр уведомлён об отключении; локальный контроль продолжает работать",
+            path="/control-center",
+        )
+    if notify_error:
+        return redirect(
+            message=(
+                "Связь с Control Center отключена, но уведомить центр не удалось "
+                f"({notify_error}). В центре узел будет показан как «не в сети». "
+                "Локальный контроль продолжает работать"
+            ),
+            path="/control-center",
+        )
     return redirect(message="Связь с центром отключена. Локальный контроль продолжает работать", path="/control-center")
+
+
+def _display_time(value: str) -> str:
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime("%d.%m.%Y %H:%M:%S")
+    except ValueError:
+        return value
+
+
+def _notify_center_detach(config: NodeConfig, user_name: str) -> tuple[bool, str]:
+    """Best-effort, short notification that the node stops its link."""
+    if not (config.center_enabled and config.center_url and config.node_id and config.node_token):
+        return False, ""
+    reason = f"связь отключена администратором Server Node{f' ({user_name})' if user_name else ''}"
+    try:
+        NodeApiClient(config.center_url, verify_tls=config.verify_tls, timeout=5).detach(
+            config.node_id, config.node_token, reason
+        )
+    except NodeApiError as exc:
+        text = str(exc)
+        for secret in (config.node_token, config.registration_token):
+            if secret:
+                text = text.replace(secret, "[redacted]")
+        log.warning("Не удалось уведомить Control Center об отключении связи: %s", text)
+        return False, text[:300]
+    return True, ""
 
 
 @router.post("/control-center/test", include_in_schema=False)
@@ -920,11 +1050,44 @@ async def test_control_center(request: Request) -> RedirectResponse:
     fields = await form_fields(request)
     config = NodeConfig.load(request.app.state.config_path)
     try:
+        tested_url = validate_center_url(
+            fields.get("center_url", [config.center_url])[0].strip()
+        )
         message = await run_in_threadpool(
             _probe_control_center,
-            fields.get("center_url", [config.center_url])[0].strip(),
+            tested_url,
             fields.get("verify_tls", [""])[0] == "on",
         )
+        try:
+            saved_url = validate_center_url(config.center_url) if config.center_url else ""
+        except ValueError:
+            saved_url = ""
+        if saved_url and tested_url == saved_url and not config.center_enabled:
+            message = (
+                "Control Center доступен по сети, но связь этого Server Node с ним отключена здесь, "
+                "на узле: синхронизация и команды не выполняются. Нажмите «Подключить», чтобы возобновить связь"
+            )
+        elif saved_url and tested_url == saved_url:
+            raw_status = await run_in_threadpool(_read_node_link_status, request)
+            status = _safe_node_link_status(request, raw_status)
+            if status["registered"] and status["last_sync"]:
+                heartbeat_at = _display_time(str(status["last_sync"]))
+                if status["node_enabled"] is False:
+                    message = (
+                        "Control Center доступен, но узел отключён администратором "
+                        f"(по последнему heartbeat: {heartbeat_at})"
+                    )
+                else:
+                    message = (
+                        "Control Center доступен. Статус регистрации узла берётся из heartbeat "
+                        f"(последний heartbeat: {heartbeat_at}); эта проверка не подтверждает, "
+                        "что узел активен сейчас"
+                    )
+            else:
+                message = (
+                    "Control Center доступен. Статус регистрации узла определяется по heartbeat; "
+                    "ответ /health не подтверждает состояние узла"
+                )
     except ValueError as exc:
         return redirect(error=str(exc), path="/control-center")
     return redirect(message=message, path="/control-center")

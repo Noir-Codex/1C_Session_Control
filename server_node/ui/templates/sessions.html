@@ -44,7 +44,7 @@ document.querySelectorAll('[data-terminate-session]').forEach(button => button.a
   dialog.querySelector('[data-confirm-user]').textContent = button.dataset.user;
   dialog.querySelector('[data-confirm-host]').textContent = button.dataset.host;
   form.elements.reason.value = '';
-  dialog.showModal();
+  window.sessionControlOpenDialog(dialog);
 }));
 </script>
 {% endblock %}

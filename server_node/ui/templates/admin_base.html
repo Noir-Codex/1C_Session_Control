@@ -2,6 +2,9 @@
 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
   {% if name == 'overview' %}<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>
   {% elif name == 'sessions' %}<circle cx="9" cy="8" r="4"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M16 5a4 4 0 0 1 0 7M19 21v-2a6 6 0 0 0-3-5.2"/>
+  {% elif name == 'plus' %}<path d="M12 5v14M5 12h14"/>
+  {% elif name == 'arrow-left' %}<path d="m15 18-6-6 6-6M9 12h12"/>
+  {% elif name == 'trash' %}<path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6"/>
   {% elif name == 'database' %}<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>
   {% elif name == 'companies' %}<path d="M3 21V7l9-4v18M12 9h9v12M7 10h1M7 14h1M7 18h1M16 13h1M16 17h1"/>
   {% elif name == 'server' %}<rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M7 7h.01M7 17h.01"/>
@@ -21,13 +24,13 @@
   <title>{{ page_title }} — 1C Session Control — Server Node</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/css/variables.css"><link rel="stylesheet" href="/static/css/base.css">
-  <link rel="stylesheet" href="/static/css/layout.css"><link rel="stylesheet" href="/static/css/components.css?v=12">
+  <link rel="stylesheet" href="/static/css/layout.css?v=14"><link rel="stylesheet" href="/static/css/components.css?v=16">
   <link rel="stylesheet" href="/static/css/forms.css?v=11"><link rel="stylesheet" href="/static/css/tables.css?v=11"><link rel="stylesheet" href="/static/css/pages.css">
   <link rel="stylesheet" href="/static/css/server-node.css?v=2">
   <style>.details-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;margin:0;background:var(--border-soft)}.details-grid>div{display:grid;min-width:0;gap:6px;padding:14px 16px;background:var(--bg-panel)}.details-grid dt{color:var(--text-secondary);font-size:12px}.details-grid dd{min-width:0;margin:0;overflow-wrap:anywhere}.session-confirm-details{margin:-8px -8px 16px;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}.session-confirm-details>div{padding:9px 10px}.session-confirm-details dd{font-size:13px}@media(max-width:850px){.details-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:560px){.details-grid{grid-template-columns:1fr}}</style>
-  <script src="/static/js/app.js?v=12" defer></script>
-  {% if not setup_mode %}<script src="/static/js/server-node.js?v=2" defer></script>{% endif %}
-</head><body data-page="{{ active_page }}" data-app-role="{{ app_role }}" data-initial-bases="{{ available_bases|length }}" data-revision="{{ revision }}">
+  <script src="/static/js/app.js?v=15" defer></script>
+  {% if not setup_mode %}<script src="/static/js/server-node.js?v=4" defer></script>{% endif %}
+</head><body data-page="{{ active_page }}" data-app-role="{{ app_role }}" data-initial-bases="{{ available_bases|length }}" data-revision="{{ revision }}"{% block body_data %}{% endblock %}>
   <aside class="sidebar" id="sidebar">
     <a class="sidebar-brand" href="/"><span class="brand-mark">1C</span><span><strong>Session Control</strong><small>Server Node</small></span></a>
     <nav class="sidebar-nav" aria-label="Основная навигация">
@@ -39,12 +42,13 @@
     </nav>
     <div class="sidebar-footer">
       <div class="ras-compact"><span class="status-dot {% if last_updated and not errors %}success{% elif errors %}danger{% else %}loading{% endif %}"></span><span><strong>{% if last_updated and not errors %}RAS подключен{% elif errors %}Ошибка RAS{% else %}RAS ожидает настройки{% endif %}</strong><small>Локальный контроль сеансов</small></span></div>
-      <div class="ras-compact"><span class="status-dot {{ 'success' if central_status.online else ('warning' if central_status.enabled else 'neutral') }}"></span><span><strong>{% if central_status.online %}Центр подключён{% elif central_status.enabled %}Нет связи с центром{% else %}Центр отключён{% endif %}</strong><small>Локальная работа автономна</small></span></div>
+      <div class="ras-compact"><span class="status-dot {{ 'warning' if not central_status.get('node_enabled', true) else 'success' if central_status.online else ('warning' if central_status.enabled else 'neutral') }}"></span><span><strong>{% if not central_status.get('node_enabled', true) %}Узел отключён в Control Center{% elif central_status.online %}Центр подключён{% elif central_status.enabled %}Нет связи с центром{% else %}Центр отключён{% endif %}</strong><small>Локальная работа автономна</small></span></div>
       <div class="admin-compact"><span class="admin-avatar">{{ cluster_user[:1]|upper }}</span><span><strong>{{ cluster_user }}</strong><small>Администратор кластера</small></span><form action="/logout" method="post"><button class="icon-button" title="Выйти">{{ icon('logout') }}</button></form></div>
     </div>
   </aside>
   <main class="main-content"><header class="page-header"><button class="sidebar-toggle icon-button" data-sidebar-toggle>{{ icon('overview') }}</button><div class="page-heading"><h1>{{ page_title }}</h1><p>{{ page_description }}</p></div><div class="header-actions"><div class="header-status"><span class="status-dot {% if last_updated and not errors %}success{% elif errors %}danger{% else %}loading{% endif %}" data-node-ras-dot></span><span><strong data-node-ras-label>{% if last_updated and not errors %}RAS подключен{% elif errors %}Ошибка подключения к RAS{% else %}RAS ожидает настройки{% endif %}</strong><small data-node-updated-label>{% if last_updated %}Данные обновлены{% else %}Мониторинг ещё не начат{% endif %}</small></span></div>{% if not setup_mode %}<button class="button secondary" type="button" data-refresh-button>{{ icon('refresh') }}<span>Обновить</span></button>{% endif %}{% block page_actions %}{% endblock %}</div></header>
-    <div class="page-body">{% if message %}<div class="alert success" role="status"><span class="alert-icon">✓</span><span>{{ message }}</span></div>{% endif %}{% if page_error %}<div class="alert danger" role="alert"><span class="alert-icon">!</span><span>{{ page_error }}</span></div>{% endif %}{% for error in errors %}<div class="alert danger"><span class="alert-icon">!</span><span><strong>Проблема RAS</strong><small>{{ error.endpoint }} — {{ error.error }}</small></span></div>{% endfor %}{% block content %}{% endblock %}</div>
+    <div class="page-body">{% if message %}<div class="alert success" role="status" data-transient-toast><span class="alert-icon">✓</span><span>{{ message }}</span></div>{% endif %}{% if page_error %}<div class="alert danger" role="alert" data-transient-toast><span class="alert-icon">!</span><span>{{ page_error }}</span></div>{% endif %}{% if errors %}<div class="alert danger component-problems" role="status" data-ras-problems><span class="alert-icon">!</span><span><strong>{% if errors|length == 1 %}Проблема RAS{% else %}Проблемы RAS ({{ errors|length }}){% endif %}</strong>{% for error in errors[:5] %}<small>{% if error.endpoint %}{{ error.endpoint }} — {% endif %}{{ error.error }}</small>{% endfor %}{% if errors|length > 5 %}<small>…и ещё {{ errors|length - 5 }}. Подробности — в журнале.</small>{% endif %}</span></div>{% endif %}{% block content %}{% endblock %}</div>
   </main><div class="sidebar-backdrop" data-sidebar-backdrop></div>{% block dialogs %}{% endblock %}
+  <div class="toast-stack" data-toast-stack role="region" aria-label="Уведомления" aria-live="polite" aria-relevant="additions text"></div>
 </body></html>
 

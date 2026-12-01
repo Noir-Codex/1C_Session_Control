@@ -41,6 +41,24 @@ def base_key(server_endpoint: str, cluster_id: str, infobase_id: str) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
+def _unique_messages(items: list[object], text_key: str) -> list[dict[str, object]]:
+    seen: set[tuple[str, str, str]] = set()
+    result: list[dict[str, object]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = (
+            str(item.get("server") or ""),
+            str(item.get("endpoint") or ""),
+            " ".join(str(item.get(text_key) or "").split()),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(item)
+    return result
+
+
 def available_bases(snapshots: list[dict[str, object]]) -> list[dict[str, object]]:
     result: list[dict[str, object]] = []
     for server in snapshots:
@@ -48,6 +66,10 @@ def available_bases(snapshots: list[dict[str, object]]) -> list[dict[str, object
             continue
         endpoint = str(server.get("endpoint") or "")
         server_name = str(server.get("server_name") or endpoint)
+        source_online = bool(server.get("online", True))
+        source_status = str(server.get("source_status") or server.get("node_state") or (
+            "ONLINE" if source_online else "OFFLINE"
+        )).upper()
         for cluster_snapshot in server.get("clusters") or []:  # type: ignore[index]
             if not isinstance(cluster_snapshot, dict):
                 continue
@@ -94,10 +116,15 @@ def available_bases(snapshots: list[dict[str, object]]) -> list[dict[str, object
                     "base_id": infobase_id,
                     "infobase_name": str(infobase.get("name") or infobase_id),
                     "base_path": "",
-                    "sessions": sessions,
-                    "session_count": len(sessions),
-                    "online": True,
-                    "source_status": "ONLINE",
+                    # Preserve the last known inventory for offline nodes, but
+                    # never present sessions from that stale snapshot as live.
+                    "sessions": sessions if source_online else [],
+                    "session_count": len(sessions) if source_online else 0,
+                    "online": source_online,
+                    "assignable": source_online,
+                    "source_status": source_status,
+                    "node_state": str(server.get("node_state") or source_status),
+                    "node_enabled": bool(server.get("node_enabled", True)),
                 })
     return sorted(result, key=lambda item: str(item["infobase_name"]).casefold())
 
@@ -165,6 +192,7 @@ def client_agent_bases(agents: list[dict[str, object]]) -> list[dict[str, object
                 "sessions": sessions if online else [],
                 "session_count": len(sessions) if online else 0,
                 "online": online,
+                "assignable": online,
                 "source_status": "ONLINE" if online else "OFFLINE",
             })
     return sorted(result, key=lambda item: str(item["infobase_name"]).casefold())
@@ -347,6 +375,7 @@ def dashboard_data(request: Request, credentials: ClusterCredentials) -> dict[st
         component = component_by_id.get((str(base.get("source_type", "")), str(base.get("source_id", ""))))
         if component and component.get("last_error"):
             base["online"] = False
+            base["assignable"] = False
             base["source_status"] = "DEGRADED"
             base["sessions"] = []
             base["session_count"] = 0
@@ -447,22 +476,35 @@ def dashboard_data(request: Request, credentials: ClusterCredentials) -> dict[st
     server_views = []
     for server in state["servers"]:
         clusters = server["clusters"]
+        server_online = bool(server.get("online", True))
         server_views.append({
             "name": server["server_name"],
             "endpoint": server["endpoint"],
             "cluster_count": len(clusters),
             "base_count": sum(len(cluster["infobases"]) for cluster in clusters),
-            "session_count": sum(len(cluster["sessions"]) for cluster in clusters),
-            "online": True,
+            "session_count": sum(len(cluster["sessions"]) for cluster in clusters) if server_online else 0,
+            "online": server_online,
+            "source_status": str(server.get("source_status") or ("ONLINE" if server_online else "OFFLINE")),
         })
     company_problems = sum(1 for company in views if company["status_key"] in {"warning", "danger"})
+    intentionally_off = {"DISABLED", "DETACHED"}
     component_problems = sum(
         1 for item in (*server_nodes, *client_agents)
-        if not item.get("online") or item.get("last_error")
+        if str(item.get("state") or "").upper() not in intentionally_off
+        and (not item.get("online") or item.get("last_error"))
     )
     component_errors = list(state.get("errors", []))
+    component_notices = list(state.get("notices", []))
     for agent in client_agents:
-        if not agent.get("online"):
+        if str(agent.get("state") or "").upper() in intentionally_off:
+            component_notices.append({
+                "server": str(agent.get("name") or agent.get("hostname") or agent.get("id", "Client Agent")),
+                "endpoint": str(agent.get("hostname") or agent.get("ip_address") or agent.get("id", "")),
+                "state": str(agent.get("state") or "").upper(),
+                "at": "",
+                "message": "Client Agent отключён администратором в Control Center",
+            })
+        elif not agent.get("online"):
             component_errors.append({
                 "server": str(agent.get("name") or agent.get("hostname") or agent.get("id", "Client Agent")),
                 "endpoint": str(agent.get("hostname") or agent.get("ip_address") or agent.get("id", "")),
@@ -483,7 +525,10 @@ def dashboard_data(request: Request, credentials: ClusterCredentials) -> dict[st
     total_user_sessions = sum(1 for session in all_sessions if session["counted"])
     return {
         **state,
-        "errors": component_errors,
+        # The same failure can be reported by the snapshot and by the
+        # component record; show each distinct problem only once.
+        "errors": _unique_messages(component_errors, "error"),
+        "notices": _unique_messages(component_notices, "message"),
         "last_updated": latest_component_update,
         "available_bases": bases,
         "companies": views,
@@ -544,8 +589,16 @@ async def record_structured_event(
         log.exception("Не удалось записать структурированное событие %s", event_type)
 
 
-def redirect(*, message: str | None = None, error: str | None = None, path: str = "/") -> RedirectResponse:
-    query = urlencode({key: value for key, value in {"message": message, "error": error}.items() if value})
+def redirect(
+    *,
+    message: str | None = None,
+    error: str | None = None,
+    path: str = "/",
+    query_params: dict[str, str | int] | None = None,
+) -> RedirectResponse:
+    values: dict[str, str | int | None] = {"message": message, "error": error}
+    values.update(query_params or {})
+    query = urlencode({key: value for key, value in values.items() if value is not None and value != ""})
     return RedirectResponse(url=f"{path}{'?' + query if query else ''}", status_code=303)
 
 
@@ -720,6 +773,11 @@ async def create_company(request: Request) -> RedirectResponse:
             return redirect(error="Компания с таким названием уже существует", path="/companies")
         if len(selected_bases) != len(selected_keys):
             return redirect(error="Список баз изменился. Обновите страницу и повторите", path="/companies")
+        if any(not base.get("assignable", base.get("online", True)) for base in selected_bases):
+            return redirect(
+                error="Нельзя назначить базу с недоступного источника. Восстановите связь и повторите",
+                path="/companies",
+            )
         if any(base.get("company_name") for base in selected_bases):
             return redirect(error="Одна из выбранных баз уже назначена компании", path="/companies")
         assignments = [
@@ -768,6 +826,13 @@ async def create_company(request: Request) -> RedirectResponse:
         return redirect(error="Выберите хотя бы одну информационную базу", path="/companies")
     if management_mode == "local" and len(selected_bases) != len(selected_keys):
         return redirect(error="Список баз изменился. Обновите страницу и повторите", path="/companies")
+    if management_mode == "local" and any(
+        not base.get("assignable", base.get("online", True)) for base in selected_bases
+    ):
+        return redirect(
+            error="Нельзя назначить базу с недоступного источника. Восстановите связь и повторите",
+            path="/companies",
+        )
     if management_mode == "local":
         errors = data.get("errors", [])
         if not isinstance(errors, list):
@@ -856,10 +921,24 @@ async def update_company_bases(request: Request, company_id: int) -> RedirectRes
     known_keys = set(available_by_key) | set(existing_by_key)
     if selected_keys.difference(known_keys):
         return redirect(error="Список баз изменился. Обновите страницу", path=f"/companies/{company_id}")
+    if any(
+        key not in existing_by_key
+        and not available_by_key[key].get("assignable", available_by_key[key].get("online", True))
+        for key in selected_keys.intersection(available_by_key)
+    ):
+        return redirect(
+            error="Нельзя привязать базу: её источник сейчас недоступен. Восстановите связь и повторите",
+            path=f"/companies/{company_id}",
+        )
     assignments: list[AssignedInfobase] = []
     for key in selected_keys:
         base = available_by_key.get(key)
         if base is not None:
+            if not base.get("assignable", base.get("online", True)):
+                # Preserve an existing stale assignment unchanged. It can be
+                # removed by unchecking it, but not newly assigned offline.
+                assignments.append(existing_by_key[key])
+                continue
             assignments.append(AssignedInfobase(
                 server_endpoint=str(base["server_endpoint"]),
                 cluster_id=str(base["cluster_id"]),
@@ -1049,6 +1128,8 @@ async def company_page(request: Request, company_id: str) -> HTMLResponse:
             ),
             "message": request.query_params.get("message"),
             "page_error": request.query_params.get("error"),
+            "pending_command_id": request.query_params.get("command_id", ""),
+            "pending_command_target": request.query_params.get("target_id", ""),
         },
     )
 
@@ -1150,7 +1231,11 @@ async def _queue_reported_company_update(
         message = "Изменения отправлены на Server Node и применяются автоматически. Состояние обновится после ответа узла."
     else:
         message = "Узел не в сети. Изменения автоматически применятся после восстановления связи."
-    return redirect(message=message, path=f"/companies/{company['id']}")
+    return redirect(
+        message=message,
+        path=f"/companies/{company['id']}",
+        query_params={"command_id": command_id, "target_id": str(node["id"])},
+    )
 
 
 @router.post("/companies/{company_key}/local/details", include_in_schema=False)
@@ -1271,7 +1356,22 @@ async def update_reported_company_bases(request: Request, company_key: str) -> R
 
     assignments: list[dict[str, str]] = []
     for key in sorted(selected_keys):
-        base = available_by_key.get(key) or existing_by_key.get(key)
+        available_base = available_by_key.get(key)
+        if (
+            available_base is not None
+            and not available_base.get("assignable", available_base.get("online", True))
+            and key not in existing_by_key
+        ):
+            return redirect(
+                error="Нельзя привязать базу: её Server Node сейчас недоступен",
+                path=f"/companies/{company_key}",
+            )
+        base = (
+            existing_by_key.get(key)
+            if available_base is not None
+            and not available_base.get("assignable", available_base.get("online", True))
+            else available_base or existing_by_key.get(key)
+        )
         if base is None:
             continue
         endpoint = str(base.get("server_endpoint") or "")

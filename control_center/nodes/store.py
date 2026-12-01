@@ -34,6 +34,75 @@ class NodeStoreError(ValueError):
     pass
 
 
+COMMAND_TYPE_LABELS = {
+    "refresh_state": "Запрос состояния",
+    "restart_monitoring": "Перезапуск мониторинга",
+    "terminate_session": "Завершение сеанса",
+    "apply_settings": "Применение политик",
+    "enable_control": "Включение контроля",
+    "disable_control": "Отключение контроля",
+    "create_company": "Создание компании",
+    "update_company": "Изменение компании",
+}
+
+_RAS_PROBLEM_MARKERS = ("недоступен", "ошибка", "не удалось", "не ответил")
+
+
+def describe_command(command: dict[str, Any], *, state: str, last_seen: str) -> dict[str, Any]:
+    """Add a human-readable link/progress status to a stored node command.
+
+    ``status_label``/``status_class`` describe what actually happened to the
+    request (delivered, link lost, node disabled, RAS problem) instead of the
+    bare queue state, so the operator sees *why* a command is pending or failed.
+    """
+    status = str(command.get("status") or "pending")
+    result = str(command.get("result") or "")
+    display = result
+    kind = str(command.get("command_type") or "")
+    lowered = result.casefold()
+    node_reachable = state in {"ONLINE", "DEGRADED"}
+    if status == "completed":
+        if kind == "refresh_state" and any(marker in lowered for marker in _RAS_PROBLEM_MARKERS):
+            label, css = "Связь установлена, есть проблемы RAS", "warning"
+        elif kind == "refresh_state":
+            label, css = "Связь установлена", "success"
+        else:
+            label, css = "Выполнена", "success"
+    elif status == "failed":
+        if lowered == "expired":
+            label, css = "Связь потеряна: узел не ответил вовремя", "danger"
+            display = "Server Node не забрал или не подтвердил команду до истечения срока ожидания"
+        elif "отключил связь" in lowered:
+            label, css = "Связь отключена на Server Node", "neutral"
+        elif "узел отключён" in lowered:
+            label, css = "Узел отключён в Control Center", "neutral"
+        else:
+            label, css = "Ошибка выполнения", "danger"
+    elif status == "delivered":
+        if node_reachable:
+            label, css = "Доставлена, узел выполняет", "info"
+        else:
+            label, css = "Связь потеряна после доставки", "danger"
+    else:
+        if state == "DISABLED":
+            label, css = "Не отправлена: узел отключён", "neutral"
+        elif state == "DETACHED":
+            label, css = "Не отправлена: связь отключена на узле", "neutral"
+        elif node_reachable:
+            label, css = "Ожидает доставки", "neutral"
+        elif state == "CONNECTING":
+            label, css = "Ожидает первого подключения узла", "neutral"
+        else:
+            label, css = "Ожидает: нет связи с узлом", "warning"
+    return {
+        **command,
+        "result_display": display,
+        "type_label": COMMAND_TYPE_LABELS.get(kind, kind),
+        "status_label": label,
+        "status_class": css,
+    }
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -99,6 +168,12 @@ class NodeStore:
                 connection.execute("ALTER TABLE server_nodes ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
             if "last_heartbeat_at" not in columns:
                 connection.execute("ALTER TABLE server_nodes ADD COLUMN last_heartbeat_at TEXT NOT NULL DEFAULT ''")
+            if "detached_at" not in columns:
+                # Set when the Server Node administrator deliberately stops the
+                # link; cleared by the next heartbeat from that node.
+                connection.execute("ALTER TABLE server_nodes ADD COLUMN detached_at TEXT NOT NULL DEFAULT ''")
+            if "detach_reason" not in columns:
+                connection.execute("ALTER TABLE server_nodes ADD COLUMN detach_reason TEXT NOT NULL DEFAULT ''")
             command_columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(node_commands)")}
             if "expires_at" not in command_columns:
                 connection.execute("ALTER TABLE node_commands ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''")
@@ -167,7 +242,8 @@ class NodeStore:
         with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """UPDATE server_nodes SET ip_address = ?, node_version = ?, capabilities = ?,
-                   snapshot = ?, last_error = ?, last_seen = ?, last_heartbeat_at = ? WHERE id = ?""",
+                   snapshot = ?, last_error = ?, last_seen = ?, last_heartbeat_at = ?,
+                   detached_at = '', detach_reason = '' WHERE id = ?""",
                 (
                     str(payload.get("ip_address") or remote_ip)[:128],
                     str(payload.get("node_version", ""))[:64],
@@ -231,11 +307,18 @@ class NodeStore:
         if command_type not in SERVER_NODE_COMMAND_TYPES:
             raise NodeStoreError("Неизвестный тип команды")
         with closing(self._connect()) as connection, connection:
-            node = connection.execute("SELECT enabled FROM server_nodes WHERE id = ?", (node_id,)).fetchone()
+            node = connection.execute(
+                "SELECT enabled, detached_at FROM server_nodes WHERE id = ?", (node_id,)
+            ).fetchone()
             if node is None:
                 raise NodeStoreError("Серверный узел не найден")
             if not bool(node["enabled"]):
                 raise NodeStoreError("Серверный узел отключён")
+            if str(node["detached_at"] or ""):
+                raise NodeStoreError(
+                    "Server Node отключил связь с Control Center; команда не будет доставлена, "
+                    "пока связь не включат на самом узле"
+                )
             created = datetime.now(timezone.utc)
             expires = created + timedelta(seconds=command_ttl_seconds(command_type))
             cursor = connection.execute(
@@ -261,6 +344,27 @@ class NodeStore:
                     (_now(), "Узел отключён до выполнения команды", node_id),
                 )
 
+    def detach(self, node_id: str, reason: str = "") -> None:
+        """Record that the node itself stopped its link to this center.
+
+        The node sends this notification before it stops heartbeats, so the
+        center can show a deliberate disconnection instead of a link failure.
+        """
+        now = _now()
+        clean_reason = " ".join(str(reason or "").split())[:500]
+        with closing(self._connect()) as connection, connection:
+            cursor = connection.execute(
+                "UPDATE server_nodes SET detached_at = ?, detach_reason = ?, last_error = '' WHERE id = ?",
+                (now, clean_reason, node_id),
+            )
+            if cursor.rowcount == 0:
+                raise NodeStoreError("Серверный узел не найден")
+            connection.execute(
+                """UPDATE node_commands SET status = 'failed', completed_at = ?, result = ?
+                   WHERE node_id = ? AND status IN ('pending', 'delivered')""",
+                (now, "Server Node отключил связь с Control Center до выполнения команды", node_id),
+            )
+
     def deregister(self, node_id: str) -> None:
         with closing(self._connect()) as connection, connection:
             cursor = connection.execute("DELETE FROM server_nodes WHERE id = ?", (node_id,))
@@ -276,10 +380,14 @@ class NodeStore:
         except ValueError:
             heartbeat_online = False
         heartbeat_online = has_heartbeat and heartbeat_online
+        detached = bool(str(row["detached_at"] or ""))
+        if detached:
+            heartbeat_online = False
         online = enabled and heartbeat_online
-        last_error = str(row["last_error"])
+        last_error = "" if detached else str(row["last_error"])
         state = (
             "DISABLED" if not enabled else
+            "DETACHED" if detached else
             "CONNECTING" if not has_heartbeat else
             "ERROR" if last_error and not heartbeat_online else
             "DEGRADED" if last_error else
@@ -287,6 +395,7 @@ class NodeStore:
         )
         status_label = {
             "DISABLED": "Отключён",
+            "DETACHED": "Отключён на узле",
             "CONNECTING": "Подключение",
             "ERROR": "Ошибка",
             "DEGRADED": "Есть проблемы",
@@ -307,15 +416,19 @@ class NodeStore:
             for item in servers if isinstance(item, dict)
             for cluster in item.get("clusters", []) if isinstance(cluster, dict)
         )
-        commands = [dict(item) for item in connection.execute(
-            """SELECT id, command_type, status, created_at, completed_at, result
-               FROM node_commands WHERE node_id = ? ORDER BY id DESC LIMIT 30""",
-            (row["id"],),
-        )]
+        commands = [
+            describe_command(dict(item), state=state, last_seen=str(row["last_seen"] or ""))
+            for item in connection.execute(
+                """SELECT id, command_type, status, created_at, delivered_at, completed_at, result
+                   FROM node_commands WHERE node_id = ? ORDER BY id DESC LIMIT 30""",
+                (row["id"],),
+            )
+        ]
         return {
             **dict(row),
             "online": online,
             "heartbeat_online": heartbeat_online,
+            "last_error": last_error,
             "state": state,
             "status": status_label,
             "capabilities": json.loads(str(row["capabilities"]) or "{}"),

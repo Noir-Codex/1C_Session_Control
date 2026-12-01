@@ -103,7 +103,7 @@ class ProtocolContractTests(unittest.TestCase):
     def test_component_states_and_snapshots_validate_and_serialize(self) -> None:
         self.assertEqual(
             {state.value for state in ComponentState},
-            {"ONLINE", "OFFLINE", "DEGRADED", "ERROR", "CONNECTING", "DISABLED"},
+            {"ONLINE", "OFFLINE", "DEGRADED", "ERROR", "CONNECTING", "DISABLED", "DETACHED"},
         )
 
         session = SessionSnapshot(

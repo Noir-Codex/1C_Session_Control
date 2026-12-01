@@ -168,9 +168,9 @@ class CommandTests(unittest.TestCase):
             runtime = _runtime(Path(directory), credentials=None)
             client = FakeClient()
             payload = {"endpoint": "127.0.0.1:1545", "cluster_id": "c", "base_id": "b", "session_id": "s"}
-            with patch.object(runtime, "_refresh_command_snapshot") as refresh:
+            with patch.object(runtime, "_rac") as rac:
                 runtime._commands(client, [{"id": 4, "type": "terminate_session", "payload": payload}])
-            refresh.assert_not_called()
+            rac.assert_not_called()
             self.assertFalse(client.acks[0][1])
             self.assertIn("входа администратора", client.acks[0][2])
 

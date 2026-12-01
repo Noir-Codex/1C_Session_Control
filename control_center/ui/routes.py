@@ -7,7 +7,7 @@ import time
 from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
@@ -16,6 +16,7 @@ from fastapi.templating import Jinja2Templates
 
 from control_center.agents.store import AgentStoreError
 from control_center.nodes.store import NodeStoreError
+from control_center.registration import InvitationFlashStore
 from control_center.settings import (
     CenterConfigurationError,
     hash_admin_password,
@@ -43,6 +44,24 @@ templates = Jinja2Templates(directory=[
     Path(__file__).parent / "templates",
     Path(__file__).resolve().parents[2] / "shared" / "ui" / "templates",
 ])
+
+
+def _invitation_flash_store(request: Request) -> InvitationFlashStore:
+    store = getattr(request.app.state, "invitation_flashes", None)
+    if store is None:
+        store = InvitationFlashStore()
+        request.app.state.invitation_flashes = store
+    return store
+
+
+def _consume_invitation_flash(
+    request: Request, component_type: str
+) -> dict[str, object] | None:
+    key = request.query_params.get("invitation_flash", "")
+    invitation = _invitation_flash_store(request).consume(key)
+    if invitation is None or invitation.get("component_type") != component_type:
+        return None
+    return invitation
 
 
 _LOGIN_FAILURE_WINDOW_SECONDS = 300.0
@@ -161,7 +180,12 @@ async def nodes_page(request: Request) -> HTMLResponse:
     invitations = await run_in_threadpool(
         request.app.state.registration_codes.list_recent, "server_node"
     )
-    return await render_page(
+    invitation = (
+        _consume_invitation_flash(request, "server_node")
+        if current_credentials(request) is not None
+        else None
+    )
+    response = await render_page(
         request,
         "nodes.html",
         active_page="nodes",
@@ -170,8 +194,13 @@ async def nodes_page(request: Request) -> HTMLResponse:
         extra={
             "nodes": await run_in_threadpool(request.app.state.nodes.list_nodes),
             "registration_codes": invitations,
+            "invitation": invitation,
         },
     )
+    if invitation is not None:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 
 @router.post("/nodes/invitations", response_class=HTMLResponse, include_in_schema=False)
@@ -204,20 +233,15 @@ async def create_node_invitation(request: Request) -> HTMLResponse:
         result="created",
         description=f"Создан одноразовый код для Server Node, истекает {expires_at}",
     )
-    return await render_page(
-        request, "nodes.html", active_page="nodes", page_title="Серверные узлы",
-        page_description="Зарегистрированные Server Node и их локальное состояние.",
-        extra={
-            "nodes": request.app.state.nodes.list_nodes(),
-            "registration_codes": request.app.state.registration_codes.list_recent("server_node"),
-            "invitation": {
-                "id": code_id,
-                "code": code,
-                "expires_at": expires_at,
-                "center_url": str(request.base_url).rstrip("/"),
-            },
-        },
-    )
+    flash_key = _invitation_flash_store(request).create({
+        "component_type": "server_node",
+        "id": code_id,
+        "code": code,
+        "expires_at": expires_at,
+        "center_url": str(request.base_url).rstrip("/"),
+    })
+    query = urlencode({"invitation_flash": flash_key})
+    return RedirectResponse(url=f"/nodes?{query}", status_code=303)
 
 
 @router.post("/nodes/invitations/{code_id}/cancel", include_in_schema=False)
@@ -261,7 +285,19 @@ async def node_page(request: Request, node_id: str) -> HTMLResponse:
     return await render_page(
         request, "node_detail.html", active_page="nodes", page_title=str(node["name"]),
         page_description="Состояние, базы, сеансы и команды выбранного Server Node.",
-        extra={"node": node, "node_clusters": clusters, "node_sessions": sessions},
+        extra={
+            "node": node,
+            "node_clusters": clusters,
+            "node_sessions": sessions,
+            "requested_command": next(
+                (
+                    dict(item)
+                    for item in node.get("commands", [])
+                    if str(item.get("id", "")) == request.query_params.get("command_id", "").strip()
+                ),
+                None,
+            ),
+        },
     )
 
 
@@ -305,7 +341,9 @@ async def send_node_command(request: Request, node_id: str) -> RedirectResponse:
         if len(payload["reason"]) > 500:
             return redirect(error="Причина не должна превышать 500 символов", path=_component_path("/nodes", node_id))
     try:
-        await run_in_threadpool(request.app.state.nodes.queue_command, node_id, command_type, payload)
+        command_id = await run_in_threadpool(
+            request.app.state.nodes.queue_command, node_id, command_type, payload
+        )
     except NodeStoreError as exc:
         return redirect(error=str(exc), path=_component_path("/nodes", node_id))
     await _record_admin_event(
@@ -319,7 +357,14 @@ async def send_node_command(request: Request, node_id: str) -> RedirectResponse:
         result="queued",
         description=f"Команда {command_type} поставлена в очередь для узла {node_id}",
     )
-    return redirect(message="Команда поставлена в очередь", path=_component_path("/nodes", node_id))
+    if command_type == "refresh_state":
+        message = f"Запрос состояния отправлен узлу (команда {command_id}). Результат проверки связи появится в таблице команд"
+    else:
+        message = f"Команда {command_type} поставлена в очередь (ID {command_id})"
+    query = urlencode({"message": message, "command_id": str(command_id)})
+    return RedirectResponse(
+        url=f"{_component_path('/nodes', node_id)}?{query}", status_code=303
+    )
 
 
 @router.post("/nodes/{node_id}/disable", include_in_schema=False)
@@ -342,7 +387,13 @@ async def disable_node(request: Request, node_id: str) -> RedirectResponse:
         result="disabled",
         description="Серверный узел отключён в Control Center",
     )
-    return redirect(message="Серверный узел отключён", path=_component_path("/nodes", node_id))
+    return redirect(
+        message=(
+            "Server Node отключён в Control Center. Регистрация и токен сохранены, "
+            "но центр больше не отправляет этому узлу команды."
+        ),
+        path=_component_path("/nodes", node_id),
+    )
 
 
 @router.post("/nodes/{node_id}/enable", include_in_schema=False)
@@ -364,7 +415,10 @@ async def enable_node(request: Request, node_id: str) -> RedirectResponse:
         result="enabled",
         description="Серверный узел включён в Control Center",
     )
-    return redirect(message="Серверный узел включён", path=_component_path("/nodes", node_id))
+    return redirect(
+        message="Server Node снова включён в Control Center.",
+        path=_component_path("/nodes", node_id),
+    )
 
 
 @router.post("/nodes/{node_id}/deregister", include_in_schema=False)
@@ -387,16 +441,27 @@ async def deregister_node(request: Request, node_id: str) -> RedirectResponse:
         result="removed",
         description="Регистрация Server Node удалена",
     )
-    return redirect(message="Регистрация Server Node удалена", path="/nodes")
+    return redirect(
+        message=(
+            "Регистрация Server Node удалена, прежний токен отозван. "
+            "Для повторного подключения создайте новый одноразовый код."
+        ),
+        path="/nodes",
+    )
 
 
 @router.get("/agents", response_class=HTMLResponse, include_in_schema=False)
 async def agents_page(request: Request) -> HTMLResponse:
     agents = await run_in_threadpool(request.app.state.agents.list_agents)
+    invitation = (
+        _consume_invitation_flash(request, "client_agent")
+        if current_credentials(request) is not None
+        else None
+    )
     company_names = {company.id: company.name for company in request.app.state.companies.list_companies()}
     for agent in agents:
         agent["company_name"] = company_names.get(agent["company_id"], "Не назначена")
-    return await render_page(
+    response = await render_page(
         request, "agents.html", active_page="agents", page_title="Клиентские агенты",
         page_description="Компьютеры с файловыми информационными базами 1С.",
         extra={
@@ -404,8 +469,13 @@ async def agents_page(request: Request) -> HTMLResponse:
             "registration_codes": await run_in_threadpool(
                 request.app.state.registration_codes.list_recent, "client_agent"
             ),
+            "invitation": invitation,
         },
     )
+    if invitation is not None:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 
 @router.post("/agents/invitations", response_class=HTMLResponse, include_in_schema=False)
@@ -451,25 +521,15 @@ async def create_agent_invitation(request: Request) -> HTMLResponse:
     company_names = {company.id: company.name for company in request.app.state.companies.list_companies()}
     for agent in agents:
         agent["company_name"] = company_names.get(agent["company_id"], "Не назначена")
-    return await render_page(
-        request,
-        "agents.html",
-        active_page="agents",
-        page_title="Клиентские агенты",
-        page_description="Компьютеры с файловыми информационными базами 1С.",
-        extra={
-            "agents": agents,
-            "registration_codes": await run_in_threadpool(
-                request.app.state.registration_codes.list_recent, "client_agent"
-            ),
-            "invitation": {
-                "id": code_id,
-                "code": code,
-                "expires_at": expires_at,
-                "center_url": str(request.base_url).rstrip("/"),
-            },
-        },
-    )
+    flash_key = _invitation_flash_store(request).create({
+        "component_type": "client_agent",
+        "id": code_id,
+        "code": code,
+        "expires_at": expires_at,
+        "center_url": str(request.base_url).rstrip("/"),
+    })
+    query = urlencode({"invitation_flash": flash_key})
+    return RedirectResponse(url=f"/agents?{query}", status_code=303)
 
 
 @router.post("/agents/invitations/{code_id}/cancel", include_in_schema=False)

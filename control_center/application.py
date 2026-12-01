@@ -25,7 +25,7 @@ from control_center import VERSION
 from control_center.api.nodes import router as nodes_api_router
 from control_center.monitor import DistributedMonitor, company_enforcing
 from control_center.nodes.store import NodeStore
-from control_center.registration import RegistrationCodeStore
+from control_center.registration import InvitationFlashStore, RegistrationCodeStore
 from control_center.settings import (
     CenterSettings,
     admin_password_is_default,
@@ -130,6 +130,7 @@ async def lifespan(application: FastAPI):
         application.state.nodes, application.state.companies, application.state.agents
     )
     application.state.registration_codes = RegistrationCodeStore(database)
+    application.state.invitation_flashes = InvitationFlashStore()
     application.state.events = EventStore(database)
     application.state.templates = templates
     application.state.validate_credentials = lambda credentials: validate_credentials(application, credentials)

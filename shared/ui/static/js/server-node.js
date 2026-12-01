@@ -3,6 +3,96 @@
   const body = document.body;
   if (body.dataset.appRole !== 'server_node') return;
 
+  if (body.dataset.page === 'control-center') {
+    const stateLabel = document.querySelector('[data-cc-link-state]');
+    const stateMessage = document.querySelector('[data-cc-link-message]');
+    const registrationState = document.querySelector('[data-cc-registration-state]');
+    const lastSync = document.querySelector('[data-cc-last-sync]');
+    const centerUrl = document.querySelector('[data-cc-center-url]');
+    const disabledAlert = document.querySelector('[data-cc-disabled-alert]');
+    const formStatus = document.querySelector('[data-cc-form-status]');
+    const formStatusDot = document.querySelector('[data-cc-form-status-dot]');
+    const formStatusLabel = document.querySelector('[data-cc-form-status-label]');
+    const disconnectForm = document.querySelector('[data-cc-disconnect-form]');
+    let statusRequestRunning = false;
+
+    const localDateTime = value => {
+      if (!value) return '—';
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return value;
+      return date.toLocaleString('ru-RU', {
+        day: '2-digit', month: '2-digit', year: 'numeric',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+      }).replace(',', '');
+    };
+
+    const renderControlCenterStatus = status => {
+      const nodeEnabled = status.node_enabled !== false;
+      const online = status.online === true;
+      const enabled = status.enabled === true;
+      const stateText = !nodeEnabled
+        ? 'Отключён в Control Center'
+        : online
+          ? 'Подключён'
+          : enabled
+            ? 'Нет связи'
+            : 'Отключён';
+      const formText = !nodeEnabled
+        ? 'Отключён в Control Center'
+        : online
+          ? 'В сети'
+          : enabled
+            ? 'Ожидание связи'
+            : 'Выключено';
+      const tone = !nodeEnabled ? 'warning' : online ? 'success' : enabled ? 'warning' : 'neutral';
+      const message = String(status.state_message || status.error || (
+        !nodeEnabled
+          ? 'Удалённое управление отключено; локальный мониторинг продолжает работать.'
+          : online
+            ? 'Состояние получено от Control Center.'
+            : enabled
+              ? 'Нет свежей связи с Control Center.'
+              : 'Локальная связь отключена; локальный мониторинг продолжает работать.'
+      ));
+
+      if (stateLabel) {
+        stateLabel.textContent = stateText;
+        stateLabel.classList.remove('warning-text', 'success-text', 'muted');
+        stateLabel.classList.add(tone === 'warning' ? 'warning-text' : tone === 'success' ? 'success-text' : 'muted');
+      }
+      if (stateMessage) stateMessage.textContent = message;
+      if (registrationState) registrationState.textContent = status.registered === true ? 'Готова' : 'Не выполнена';
+      if (lastSync) {
+        lastSync.dataset.timestamp = status.last_sync || '';
+        lastSync.textContent = localDateTime(status.last_sync);
+      }
+      if (centerUrl) centerUrl.textContent = status.center_url || 'Адрес не задан';
+      if (disabledAlert) disabledAlert.hidden = nodeEnabled;
+      if (formStatus) formStatus.className = `badge ${tone}`;
+      if (formStatusDot) formStatusDot.className = `status-dot ${tone}`;
+      if (formStatusLabel) formStatusLabel.textContent = formText;
+      if (disconnectForm) disconnectForm.hidden = !enabled || !nodeEnabled;
+    };
+
+    const pollControlCenterStatus = async () => {
+      if (statusRequestRunning) return;
+      statusRequestRunning = true;
+      try {
+        const response = await fetch('/api/control-center/status', {cache: 'no-store'});
+        if (!response.ok) return;
+        const status = await response.json();
+        renderControlCenterStatus(status);
+      } catch (_error) {
+        // Keep the last known status visible; polling is best-effort.
+      } finally {
+        statusRequestRunning = false;
+      }
+    };
+
+    pollControlCenterStatus();
+    window.setInterval(pollControlCenterStatus, 5000);
+  }
+
   const refreshButton = document.querySelector('[data-refresh-button]');
   const refreshLabel = refreshButton?.querySelector('span');
   const statusDot = document.querySelector('[data-node-ras-dot]');
@@ -60,7 +150,7 @@
     if (statusLabel) statusLabel.textContent = hasErrors ? 'Проблема подключения к RAS' : hasData ? 'RAS подключен' : 'RAS ожидает настройки';
     if (updatedLabel) {
       if (hasErrors) updatedLabel.textContent = 'Проверьте подключение и журнал';
-      else if (state.last_updated) updatedLabel.textContent = `Обновлено: ${new Date(state.last_updated).toLocaleTimeString()}`;
+      else if (state.last_updated) updatedLabel.textContent = `Обновлено: ${new Date(state.last_updated).toLocaleTimeString('ru-RU')}`;
       else updatedLabel.textContent = 'Мониторинг ещё не начат';
     }
     const footer = document.querySelector('.sidebar-footer .ras-compact');

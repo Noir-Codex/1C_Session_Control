@@ -10,6 +10,7 @@ from control_center.nodes.store import NodeStoreError
 from control_center.events import EventStoreError, parse_component_events
 from control_center.monitor import company_enforcing
 from shared import PROTOCOL_VERSION
+from shared.protocol import ServerNodeHeartbeatResponse
 
 log = logging.getLogger("server-nodes")
 router = APIRouter(prefix="/api/v1/nodes", tags=["server-nodes"])
@@ -151,13 +152,14 @@ async def heartbeat(request: Request, node_id: str) -> dict[str, Any]:
         company_policies = await run_in_threadpool(
             request.app.state.monitor.policies_for_node, node_id
         )
-    return {
-        "protocol_version": PROTOCOL_VERSION,
-        "policy": {
+    return ServerNodeHeartbeatResponse(
+        protocol_version=PROTOCOL_VERSION,
+        node_enabled=bool(node and node.get("enabled")),
+        policy={
             "companies": company_policies,
             "commands": commands,
         },
-    }
+    ).model_dump(mode="json")
 
 
 def _good_session_snapshot(payload: dict[str, Any]) -> bool:
@@ -269,6 +271,35 @@ def _node_session_records(
                     "company_name": company_name,
                 })
     return result
+
+
+@router.post("/{node_id}/detach")
+async def detach(request: Request, node_id: str) -> dict[str, Any]:
+    """The Server Node announces that its administrator stopped the link."""
+    _authenticate(request, node_id)
+    payload = await _json(request)
+    reason = payload.get("reason", "")
+    if not isinstance(reason, str):
+        raise HTTPException(400, "Поле reason должно быть строкой")
+    try:
+        await run_in_threadpool(request.app.state.nodes.detach, node_id, reason)
+    except NodeStoreError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    node = await run_in_threadpool(request.app.state.nodes.get_node, node_id)
+    log.warning("Server Node %s отключил связь с Control Center", node_id)
+    await _record_event(
+        request,
+        "component_detached",
+        level="INFO",
+        source_type="server_node",
+        source_id=node_id,
+        source_name=str((node or {}).get("name") or node_id),
+        object_type="Server Node",
+        object_id=node_id,
+        result="detached",
+        description=("Server Node отключил связь с Control Center" + (f": {reason.strip()[:300]}" if reason.strip() else "")),
+    )
+    return {"protocol_version": PROTOCOL_VERSION, "ok": True}
 
 
 @router.post("/{node_id}/commands/{command_id}/ack")

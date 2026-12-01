@@ -72,6 +72,7 @@ class NodeLinkManager:
             company_updater=self._update_company,
             credentials_provider=lambda: self.application.state.runtime_credentials,
             event_outbox=self.application.state.event_outbox,
+            refresh_callback=self.application.state.monitor.refresh_now,
         )
 
     def _create_company(self, name: str, bases: list[dict[str, Any]]) -> object:
@@ -263,6 +264,9 @@ class NodeLinkManager:
             self.runtime = None
             self.thread = None
         if runtime is not None:
+            # Keep an in-flight registration cycle from saving a stale
+            # center_enabled value over a disconnect or updated connection.
+            runtime.config = NodeConfig.load(config_path())
             runtime.stop()
         if thread is not None:
             thread.join(timeout=5)
@@ -320,6 +324,7 @@ class NodeLinkManager:
             **saved,
             "online": bool(enabled and running and saved.get("online")),
             "enabled": enabled,
+            "node_enabled": saved.get("node_enabled", True),
             "running": running,
             "registered": bool(config.node_token),
             "center_url": config.center_url,

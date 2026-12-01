@@ -21,10 +21,11 @@
 .admin-avatar { display: grid; width: 28px; height: 28px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: white; background: var(--border); font-size: 12px; font-weight: 600; }
 .admin-compact form { margin-left: auto; }
 .main-content { width: calc(100% - var(--sidebar-width)); min-height: 100vh; margin-left: var(--sidebar-width); }
-.page-header { display: flex; width: 100%; max-width: 1600px; min-height: 72px; align-items: center; gap: 16px; margin: 0 auto; padding: 12px 32px; border-bottom: 1px solid var(--border-soft); background: rgba(13,17,23,.92); }
-.page-heading { min-width: 0; flex: 1; }
-.page-heading p { margin-top: 2px; overflow: hidden; color: var(--text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.header-actions { display: flex; align-items: center; gap: 12px; }
+.page-header { display: flex; width: 100%; max-width: 1600px; min-height: 72px; align-items: center; flex-wrap: wrap; gap: 12px 16px; margin: 0 auto; padding: 12px 32px; border-bottom: 1px solid var(--border-soft); background: rgba(13,17,23,.92); }
+.page-heading { min-width: min(360px, 100%); flex: 1 1 360px; }
+.page-heading h1 { overflow-wrap: anywhere; }
+.page-heading p { max-width: 80ch; margin-top: 2px; color: var(--text-secondary); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.header-actions { display: flex; min-width: 0; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; margin-left: auto; }
 .header-status { display: flex; min-width: 176px; max-width: 260px; align-items: center; gap: 8px; padding-right: 12px; }
 .header-status + .header-status { padding-left: 12px; border-left: 1px solid var(--border-soft); }
 .header-status > span:last-child { display: flex; flex-direction: column; }
@@ -35,9 +36,9 @@
 .page-body { width: 100%; max-width: 1600px; margin: 0 auto; padding: 24px 32px 40px; }
 .sidebar-backdrop { display: none; }
 @media (max-width: 1100px) {
-  body[data-app-role="control_center"] .page-header { align-items: flex-start; flex-wrap: wrap; }
-  body[data-app-role="control_center"] .page-heading { flex: 1 1 100%; }
-  body[data-app-role="control_center"] .header-actions { width: 100%; flex-wrap: wrap; }
+  .page-header { align-items: flex-start; flex-wrap: wrap; }
+  .page-heading { flex: 1 1 calc(100% - 54px); }
+  .header-actions { width: 100%; flex-wrap: wrap; }
 }
 @media (max-width: 1439px) { .page-header, .page-body { padding-right: 24px; padding-left: 24px; } }
 @media (max-width: 991px) {

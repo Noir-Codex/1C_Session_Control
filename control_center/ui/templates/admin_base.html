@@ -28,12 +28,12 @@
   <link rel="icon" href="/static/favicon.svg?v=9" type="image/svg+xml">
   <link rel="stylesheet" href="/static/css/variables.css?v=10">
   <link rel="stylesheet" href="/static/css/base.css?v=10">
-  <link rel="stylesheet" href="/static/css/layout.css?v=11">
-  <link rel="stylesheet" href="/static/css/components.css?v=12">
+  <link rel="stylesheet" href="/static/css/layout.css?v=14">
+  <link rel="stylesheet" href="/static/css/components.css?v=16">
   <link rel="stylesheet" href="/static/css/forms.css?v=11">
   <link rel="stylesheet" href="/static/css/tables.css?v=11">
   <link rel="stylesheet" href="/static/css/pages.css?v=12">
-  <script src="/static/js/app.js?v=12" defer></script>
+  <script src="/static/js/app.js?v=15" defer></script>
 </head>
 <body data-page="{{ active_page }}" data-app-role="{{ app_role }}" data-initial-bases="{{ available_bases|length }}"{% block body_data %}{% endblock %}>
   <aside class="sidebar" id="sidebar">
@@ -66,13 +66,15 @@
 
     <div class="page-body">
       {% if admin_password_warning %}<div class="alert warning" role="alert" data-admin-password-warning><span class="alert-icon">!</span><span><strong>Используется начальный пароль администратора</strong><small>Смените пароль Control Center в разделе «Настройки» перед подключением компонентов по сети.</small></span>{% if active_page != 'settings' %}<a class="button secondary compact" href="/settings">Сменить пароль</a>{% endif %}</div>{% endif %}
-      {% if message %}<div class="alert success" role="status"><span class="alert-icon">✓</span><span>{{ message }}</span></div>{% endif %}
-      {% if page_error %}<div class="alert danger" role="alert"><span class="alert-icon">!</span><span>{{ page_error }}</span></div>{% endif %}
-      {% for error in errors %}<div class="alert danger"><span class="alert-icon">!</span><span><strong>Проблема компонента</strong><small>{{ error.endpoint }} — {{ error.error }}</small></span><button class="button secondary compact" type="button" data-refresh-button>Обновить</button></div>{% endfor %}
+      {% if message %}<div class="alert success" role="status" data-transient-toast><span class="alert-icon">✓</span><span>{{ message }}</span></div>{% endif %}
+      {% if page_error %}<div class="alert danger" role="alert" data-transient-toast><span class="alert-icon">!</span><span>{{ page_error }}</span></div>{% endif %}
+      {% if errors %}<div class="alert danger component-problems" role="status" data-component-problems><span class="alert-icon">!</span><span><strong>{% if errors|length == 1 %}Проблема связи с компонентом{% else %}Проблемы связи с компонентами ({{ errors|length }}){% endif %}</strong>{% for error in errors[:5] %}<small>{{ error.server or error.endpoint }}{% if error.endpoint and error.server and error.endpoint != error.server %} ({{ error.endpoint }}){% endif %} — {{ error.error }}</small>{% endfor %}{% if errors|length > 5 %}<small>…и ещё {{ errors|length - 5 }}. Подробности — в разделах «Серверные узлы» и «Клиентские агенты».</small>{% endif %}</span><button class="button secondary compact" type="button" data-refresh-button>Обновить</button></div>{% endif %}
+      {% if notices and node is not defined and agent is not defined %}<div class="alert info component-notices" role="status" data-component-notices><span class="alert-icon">i</span><span><strong>{% if notices|length == 1 %}Компонент отключён{% else %}Отключённые компоненты ({{ notices|length }}){% endif %}</strong>{% for notice in notices[:5] %}<small>{{ notice.server or notice.endpoint }} — {{ notice.message }}{% if notice.at %} · <span data-timestamp="{{ notice.at }}">{{ notice.at }}</span>{% endif %}</small>{% endfor %}{% if notices|length > 5 %}<small>…и ещё {{ notices|length - 5 }}.</small>{% endif %}</span></div>{% endif %}
       {% block content %}{% endblock %}
     </div>
   </main>
   <div class="sidebar-backdrop" data-sidebar-backdrop></div>
   {% block dialogs %}{% endblock %}
+  <div class="toast-stack" data-toast-stack role="region" aria-label="Уведомления" aria-live="polite" aria-relevant="additions text"></div>
 </body>
 </html>

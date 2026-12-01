@@ -16,6 +16,10 @@ class NodeApiError(RuntimeError):
     pass
 
 
+class NodeAuthorizationError(NodeApiError):
+    """Control Center rejected the saved long-lived Server Node credential."""
+
+
 class NodeRegistrationConflict(NodeApiError):
     """Control Center refused registration (HTTP 409): code used or node exists."""
 
@@ -78,6 +82,14 @@ class NodeApiClient:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            if exc.code == 401:
+                # Do not expose the saved token or leave the operator with only
+                # a raw HTTP code when the Control Center has revoked access.
+                raise NodeAuthorizationError(
+                    "Control Center отклонил сохранённый ключ Server Node (HTTP 401). "
+                    "Проверьте регистрацию узла; если она удалена или ключ отозван, "
+                    "создайте новый одноразовый код и зарегистрируйте узел заново."
+                ) from exc
             error_type = NodeRegistrationConflict if exc.code == 409 and path.endswith("/register") else NodeApiError
             raise error_type(f"HTTP {exc.code}: {detail}") from exc
         except (OSError, ValueError) as exc:
@@ -101,6 +113,10 @@ class NodeApiClient:
         if not isinstance(result, dict):
             raise NodeApiError("Некорректный ответ heartbeat")
         return result
+
+    def detach(self, node_id: str, token: str, reason: str = "") -> None:
+        """Tell Control Center that this node deliberately stops its link."""
+        self._post(f"/api/v1/nodes/{node_id}/detach", {"reason": reason[:500]}, token)
 
     def acknowledge(self, node_id: str, token: str, command_id: int, success: bool, result: str) -> None:
         self._post(

@@ -4,7 +4,6 @@ import os
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import asyncio
 from pathlib import Path
@@ -248,16 +247,20 @@ class ServerNodeUiTests(unittest.TestCase):
 
     def test_about_returns_promptly_when_rac_version_times_out(self) -> None:
         config = NodeConfig(node_id="node-about", name="Test Node")
+        version_started = threading.Event()
+        release_version = threading.Event()
         version_finished = threading.Event()
 
         def slow_version() -> str:
+            version_started.set()
             try:
-                time.sleep(0.08)
+                release_version.wait(timeout=2)
                 return "late version"
             finally:
                 version_finished.set()
 
         async def render_while_rac_is_still_running(*_args, **_kwargs):
+            self.assertTrue(version_started.wait(timeout=1), "RAC version probe should have started")
             self.assertFalse(version_finished.is_set(), "About must render before the slow RAC probe ends")
             return HTMLResponse("about")
 
@@ -277,11 +280,14 @@ class ServerNodeUiTests(unittest.TestCase):
         ), patch("server_node.ui.routes.ABOUT_RAC_VERSION_MAX_WAIT_SECONDS", 0.01), patch(
             "server_node.ui.routes.render_page", rendered
         ):
-            response = asyncio.run(about_page(request))
+            try:
+                response = asyncio.run(about_page(request))
+            finally:
+                release_version.set()
 
         self.assertEqual(response.body, b"about")
         self.assertEqual(rendered.await_args.kwargs["extra"]["rac_version"], "Не удалось определить")
-        self.assertTrue(version_finished.is_set())
+        self.assertTrue(version_finished.wait(timeout=1))
 
     def test_local_ui_runs_without_control_center(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

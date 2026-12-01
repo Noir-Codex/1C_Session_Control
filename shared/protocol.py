@@ -5,7 +5,18 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, conint, constr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    conint,
+    constr,
+    field_validator,
+    model_validator,
+)
 
 from shared import PROTOCOL_VERSION
 
@@ -56,6 +67,7 @@ class ComponentState(str, Enum):
     ERROR = "ERROR"
     CONNECTING = "CONNECTING"
     DISABLED = "DISABLED"
+    DETACHED = "DETACHED"
 
 
 class InfobaseType(str, Enum):
@@ -230,6 +242,20 @@ class ProtocolEnvelope(_ContractModel):
         if value != PROTOCOL_VERSION:
             raise ValueError(f"Unsupported protocol version: {value}")
         return value
+
+
+class ServerNodeHeartbeatResponse(ProtocolEnvelope):
+    """Authenticated Control Center response to a Server Node heartbeat.
+
+    ``node_enabled`` is the administrator-controlled registration state, not
+    network availability. It defaults to ``True`` so responses from older
+    Control Centers retain their existing meaning. A disabled node remains
+    authenticated and should keep heartbeating so it can observe re-enablement;
+    its existing ``policy`` payload should contain no companies or commands.
+    """
+
+    node_enabled: StrictBool = True
+    policy: dict[str, Any]
 
 
 class HeartbeatEventExtension(ProtocolEnvelope):

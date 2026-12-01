@@ -59,21 +59,60 @@ class DistributedMonitor:
     def state(self) -> dict[str, Any]:
         servers: list[dict[str, Any]] = []
         errors: list[dict[str, str]] = []
+        notices: list[dict[str, str]] = []
         last_updated: str | None = None
         nodes = self.nodes.list_nodes()
         for node in nodes:
-            if node["online"]:
-                snapshot = normalize_node_snapshot(node["snapshot"])
-                for raw in snapshot["servers"]:
-                    server = copy.deepcopy(raw)
-                    local_endpoint = str(server.get("endpoint", ""))
-                    server["endpoint"] = node_endpoint(str(node["id"]), local_endpoint)
-                    server["local_endpoint"] = local_endpoint
-                    server["node_id"] = node["id"]
-                    server["node_name"] = node["name"]
-                    servers.append(server)
-                if last_updated is None or str(node["last_seen"]) > last_updated:
-                    last_updated = str(node["last_seen"])
+            node_online = bool(node.get("online"))
+            node_enabled = bool(node.get("enabled", True))
+            node_state = str(node.get("state") or (
+                "ONLINE" if node_online else "DISABLED" if not node_enabled else "OFFLINE"
+            )).upper()
+            raw_snapshot = node.get("snapshot")
+            snapshot = normalize_node_snapshot(raw_snapshot if isinstance(raw_snapshot, dict) else {})
+            for raw in snapshot["servers"]:
+                server = copy.deepcopy(raw)
+                local_endpoint = str(server.get("endpoint", ""))
+                server["endpoint"] = node_endpoint(str(node["id"]), local_endpoint)
+                server["local_endpoint"] = local_endpoint
+                server["node_id"] = node["id"]
+                server["node_name"] = node["name"]
+                server["node_enabled"] = node_enabled
+                server["online"] = node_online
+                server["node_state"] = node_state
+                server["source_status"] = node_state
+                if not node_online:
+                    # Preserve the last known inventory for the base picker,
+                    # but never present stale sessions as currently active.
+                    for cluster in server.get("clusters", []):
+                        if isinstance(cluster, dict):
+                            cluster["sessions"] = []
+                servers.append(server)
+
+            if node_online:
+                # Only a currently online node's heartbeat makes the aggregate
+                # dashboard timestamp fresh. A saved snapshot from an offline
+                # or administratively disabled node is inventory, not freshness.
+                seen = str(node.get("last_seen") or "")
+                if seen and (last_updated is None or seen > last_updated):
+                    last_updated = seen
+            elif node_state in {"DISABLED", "DETACHED"}:
+                # A deliberate disconnection is not a link failure: report it
+                # as an informational notice instead of a component problem.
+                reason = str(node.get("detach_reason") or "").strip()
+                notices.append({
+                    "server": str(node["name"]),
+                    "endpoint": str(node["hostname"]),
+                    "state": node_state,
+                    "at": str(node.get("detached_at") or ""),
+                    "message": (
+                        "Узел отключён администратором в Control Center"
+                        if node_state == "DISABLED"
+                        else "Server Node отключил связь с Control Center"
+                        + (f": {reason}" if reason else "")
+                    ),
+                })
+                continue
             else:
                 errors.append({
                     "server": str(node["name"]),
@@ -89,6 +128,7 @@ class DistributedMonitor:
         return {
             "servers": servers,
             "errors": errors,
+            "notices": notices,
             "last_updated": last_updated,
             "refreshing": False,
             "revision": self._revision + sum(hash(str(node["last_seen"])) for node in nodes),

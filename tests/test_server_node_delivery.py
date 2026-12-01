@@ -69,8 +69,7 @@ class ServerNodeDeliveryTests(unittest.TestCase):
                 password="secret",
                 expected={"infobase_id": "base-1", "user_name": "Петров"},
             )
-        self.assertEqual(rac.calls[0], ("clusters", "127.0.0.1:1545"))
-        self.assertEqual(rac.calls[1][0], "sessions")
+        self.assertEqual(rac.calls, [("sessions", "127.0.0.1:1545", "cluster-1", "admin")])
 
     def test_session_target_accepts_only_the_current_matching_record(self) -> None:
         rac = RacStub()
@@ -85,8 +84,7 @@ class ServerNodeDeliveryTests(unittest.TestCase):
             expected={"infobase_id": "base-1", "user_name": "Иванов", "host": "PC-01", "app_id": "1CV8C"},
         )
         self.assertEqual(current["session"], "session-1")
-        self.assertEqual(rac.calls[0][0], "clusters")
-        self.assertEqual(rac.calls[1][0], "sessions")
+        self.assertEqual(rac.calls, [("sessions", "127.0.0.1:1545", "cluster-1", "admin")])
 
     def test_legacy_saved_cluster_credentials_are_ignored_by_the_service(self) -> None:
         class EmptyRac:
@@ -187,48 +185,43 @@ class ServerNodeDeliveryTests(unittest.TestCase):
             runtime = ServerNodeRuntime(Path(directory) / "node.json", Path(directory))
             runtime.config.node_id = "node-target-1"
             runtime.config.node_token = "node-token"
+            runtime.credentials_provider = lambda: ClusterCredentials("admin", "secret")
             calls = []
             runtime._terminate = lambda *args: calls.append(args) or "terminated"
-            refreshes = []
-            runtime._refresh_command_snapshot = lambda: refreshes.append(True) or {
-                "servers": [{
-                    "endpoint": "127.0.0.1:1545",
-                    "clusters": [{
-                        "cluster": {"id": "cluster-1"},
-                        "sessions": [{"id": "session-1", "infobase_id": "base-1"}],
-                    }],
-                }],
-                "errors": [],
-            }
-
-            class FakeApiClient:
-                def __init__(self) -> None:
-                    self.acknowledgements = []
-
-                def acknowledge(self, node_id, _token, command_id, success, result):
-                    self.acknowledgements.append((node_id, command_id, success, result))
-
-            client = FakeApiClient()
-            runtime._commands(client, [{
-                "id": 12,
-                "type": "terminate_session",
-                "payload": {
-                    "session_id": "session-1",
-                    "base_id": "base-1",
-                    "endpoint": "127.0.0.1:1545",
-                    "cluster_id": "cluster-1",
-                    "reason": "  Закрытие   по обращению пользователя  ",
-                },
+            rac = RacStub(sessions=[{
+                "session": "session-1",
+                "infobase": "base-1",
             }])
+            with patch.object(runtime, "_rac", return_value=rac):
+
+                class FakeApiClient:
+                    def __init__(self) -> None:
+                        self.acknowledgements = []
+
+                    def acknowledge(self, node_id, _token, command_id, success, result):
+                        self.acknowledgements.append((node_id, command_id, success, result))
+
+                client = FakeApiClient()
+                runtime._commands(client, [{
+                    "id": 12,
+                    "type": "terminate_session",
+                    "payload": {
+                        "session_id": "session-1",
+                        "base_id": "base-1",
+                        "endpoint": "127.0.0.1:1545",
+                        "cluster_id": "cluster-1",
+                        "reason": "  Закрытие   по обращению пользователя  ",
+                    },
+                }])
 
             self.assertEqual(
                 calls,
                 [("127.0.0.1:1545", "cluster-1", "session-1", "Закрытие по обращению пользователя")],
             )
-            self.assertEqual(refreshes, [True])
+            self.assertEqual(rac.calls, [("sessions", "127.0.0.1:1545", "cluster-1", "admin")])
             self.assertEqual(client.acknowledgements[0][0:3], ("node-target-1", 12, True))
 
-    def test_remote_termination_fails_when_fresh_snapshot_is_stale_or_unavailable(self) -> None:
+    def test_remote_termination_fails_when_live_session_is_stale_or_unavailable(self) -> None:
         from server_node.runtime import ServerNodeRuntime
 
         command = {
@@ -250,30 +243,26 @@ class ServerNodeDeliveryTests(unittest.TestCase):
             def acknowledge(self, node_id, _token, command_id, success, result):
                 self.acknowledgements.append((node_id, command_id, success, result))
 
-        stale_snapshot = {"servers": [{
-            "endpoint": "127.0.0.1:1545",
-            "clusters": [{
-                "cluster": {"id": "cluster-1"},
-                "sessions": [{"id": "session-1", "infobase_id": "different-base"}],
-            }],
-        }]}
+        stale_sessions = [{"session": "session-1", "infobase": "different-base"}]
         with tempfile.TemporaryDirectory() as directory:
-            for refreshed_snapshot in (stale_snapshot, RuntimeError("RAS недоступен")):
-                with self.subTest(refreshed_snapshot=type(refreshed_snapshot).__name__):
+            for sessions, error in ((stale_sessions, None), (None, RuntimeError("RAS недоступен"))):
+                with self.subTest(error=type(error).__name__ if error else None):
                     runtime = ServerNodeRuntime(Path(directory) / "node.json", Path(directory))
                     runtime.config.node_id = "node-target-1"
                     runtime.config.node_token = "node-token"
+                    runtime.credentials_provider = lambda: ClusterCredentials("admin", "secret")
                     terminated = []
                     runtime._terminate = lambda *args: terminated.append(args)
 
-                    def refresh(snapshot=refreshed_snapshot):
-                        if isinstance(snapshot, Exception):
-                            raise snapshot
-                        return snapshot
+                    class TestRac:
+                        def list_sessions(self, *_args):
+                            if error is not None:
+                                raise error
+                            return sessions or []
 
-                    runtime._refresh_command_snapshot = refresh
                     client = FakeApiClient()
-                    runtime._commands(client, [command])
+                    with patch.object(runtime, "_rac", return_value=TestRac()):
+                        runtime._commands(client, [command])
 
                     self.assertEqual(terminated, [])
                     self.assertEqual(client.acknowledgements[0][0:3], ("node-target-1", 13, False))

@@ -5,7 +5,7 @@ import logging
 import platform
 import socket
 import threading
-from dataclasses import asdict
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -14,7 +14,12 @@ from shared.auth import ClusterCredentials
 from shared.protocol import CompanyUpdatePayload, parse_update_company_payload
 
 from server_node import VERSION
-from server_node.communication import NodeApiClient, NodeApiError, NodeRegistrationConflict
+from server_node.communication import (
+    NodeApiClient,
+    NodeApiError,
+    NodeAuthorizationError,
+    NodeRegistrationConflict,
+)
 from server_node.local_config import RasServer, _find_rac
 from server_node.onec.discovery import DiscoveryService
 from server_node.onec.rac import RacClient
@@ -33,6 +38,10 @@ class LocalMonitorNotReady(RuntimeError):
     pass
 
 
+class NodeLinkStopped(RuntimeError):
+    """The optional outgoing link was stopped while a cycle was starting."""
+
+
 class ServerNodeRuntime:
     def __init__(
         self,
@@ -45,6 +54,7 @@ class ServerNodeRuntime:
         company_updater: Callable[[CompanyUpdatePayload], object] | None = None,
         credentials_provider: Callable[[], ClusterCredentials | None] | None = None,
         event_outbox: NodeEventOutbox | None = None,
+        refresh_callback: Callable[[], object] | None = None,
     ) -> None:
         self.config_path = config_path
         self.data_dir = data_dir
@@ -64,6 +74,7 @@ class ServerNodeRuntime:
         self.company_updater = company_updater
         self.credentials_provider = credentials_provider
         self.event_outbox = event_outbox or NodeEventOutbox(data_dir / "event_outbox.json")
+        self.refresh_callback = refresh_callback
 
     def _system(self) -> dict[str, str]:
         hostname = socket.gethostname()
@@ -235,10 +246,90 @@ class ServerNodeRuntime:
         )
         return f"Сеанс {session_id} завершён"
 
-    def _refresh_command_snapshot(self) -> dict[str, Any]:
-        """Read a fresh full snapshot directly from the configured local RAS."""
-        snapshot = DiscoveryService(self._rac()).collect(self._server(), include_sessions=True)
-        return {"servers": [asdict(snapshot)], "errors": []}
+    def _wake_local_monitor(self) -> None:
+        """Ask the local RAS monitor to refresh without rebuilding a full snapshot here."""
+        self.wake_event.set()
+        if self.refresh_callback is None:
+            return
+        try:
+            self.refresh_callback()
+        except Exception:
+            log.exception("Не удалось запросить немедленное обновление локального монитора")
+
+    def _refresh_state_report(self, wait_seconds: float = 12.0) -> str:
+        """Poll RAS now and describe the link and the local 1C state in words.
+
+        The command arrived over a live heartbeat, so the Control Center link is
+        up; the report adds what the node sees on its own RAS servers.
+        """
+        state: dict[str, Any] | None = None
+        if self.snapshot_provider is not None:
+            try:
+                before = self.snapshot_provider()
+            except Exception:
+                before = {}
+            before_revision = before.get("revision") if isinstance(before, dict) else None
+            self._wake_local_monitor()
+            deadline = time.monotonic() + wait_seconds
+            while not self.stop_event.is_set():
+                try:
+                    current = self.snapshot_provider()
+                except Exception as exc:
+                    return (
+                        "Связь с Control Center установлена. Не удалось прочитать состояние "
+                        f"локального монитора: {self._redact_secrets(exc)}"
+                    )
+                if isinstance(current, dict) and (
+                    before_revision is None or current.get("revision") != before_revision
+                ) and not current.get("refreshing"):
+                    state = current
+                    break
+                if time.monotonic() >= deadline:
+                    state = current if isinstance(current, dict) else {}
+                    break
+                time.sleep(0.25)
+            if state is None:
+                state = {}
+            if not state.get("last_updated"):
+                return (
+                    "Связь с Control Center установлена. Локальный мониторинг ещё не запущен: "
+                    "войдите в Server Node под администратором кластера 1С"
+                )
+            fresh = before_revision is None or state.get("revision") != before_revision
+        else:
+            try:
+                state = self.collect()
+                fresh = True
+            except Exception as exc:
+                return f"Связь с Control Center установлена. RAS недоступен: {self._redact_secrets(exc)}"
+        return self._describe_state(state, fresh=fresh)
+
+    def _describe_state(self, state: dict[str, Any], *, fresh: bool) -> str:
+        servers = [item for item in state.get("servers", []) if isinstance(item, dict)]
+        errors = [item for item in state.get("errors", []) if isinstance(item, dict)]
+        error_by_endpoint = {
+            str(item.get("endpoint") or ""): self._redact_secrets(item.get("error") or "ошибка опроса")
+            for item in errors
+        }
+        parts = ["Связь с Control Center установлена"]
+        for server in servers:
+            endpoint = str(server.get("endpoint") or server.get("server_name") or "RAS")
+            clusters = [item for item in server.get("clusters", []) if isinstance(item, dict)]
+            bases = sum(len(item.get("infobases", []) or []) for item in clusters)
+            sessions = sum(len(item.get("sessions", []) or []) for item in clusters)
+            if endpoint in error_by_endpoint:
+                parts.append(f"RAS {endpoint} недоступен: {error_by_endpoint.pop(endpoint)}")
+            else:
+                parts.append(
+                    f"RAS {endpoint} доступен: кластеров {len(clusters)}, баз {bases}, сеансов {sessions}"
+                )
+        for endpoint, message in error_by_endpoint.items():
+            parts.append(f"RAS {endpoint or 'локальный'} недоступен: {message}")
+        if not servers and not errors:
+            parts.append("RAS-серверы не настроены")
+        if not fresh:
+            parts.append("RAS не ответил на повторный опрос вовремя, показаны последние данные")
+        return ". ".join(parts)[:3900] + "."
 
     def _event(self, event_type: str, *, level: str = "INFO", **values: Any) -> dict[str, Any]:
         return {
@@ -303,39 +394,36 @@ class ServerNodeRuntime:
             raise RuntimeError("Целевой RAS-сервер не принадлежит этому Server Node")
         self._require_credentials()
 
-        snapshot = self._refresh_command_snapshot()
-        if not isinstance(snapshot, dict):
-            raise RuntimeError("Не удалось обновить локальный снимок RAS")
-        save_json(self.data_dir / "snapshot.json", snapshot)
-        servers = snapshot.get("servers")
-        if not isinstance(servers, list):
-            raise RuntimeError("Не удалось обновить локальный снимок RAS")
-        server_matches = [
-            server for server in servers
-            if isinstance(server, dict) and str(server.get("endpoint", "")) == endpoint
-        ]
-        if len(server_matches) != 1:
-            raise RuntimeError("Целевой RAS-сервер отсутствует в свежем снимке")
-        clusters = server_matches[0].get("clusters")
-        if not isinstance(clusters, list):
-            raise RuntimeError("Не удалось обновить список кластеров RAS")
-        cluster_matches = [
-            cluster for cluster in clusters
-            if isinstance(cluster, dict)
-            and isinstance(cluster.get("cluster"), dict)
-            and str(cluster["cluster"].get("id", "")) == cluster_id
-        ]
-        if len(cluster_matches) != 1:
-            raise RuntimeError("Целевой кластер изменился или отсутствует в свежем снимке")
-        sessions = cluster_matches[0].get("sessions")
-        if not isinstance(sessions, list):
-            raise RuntimeError("Не удалось обновить сеансы целевого кластера")
+        username, password = self._credentials()
+        try:
+            sessions = self._rac().list_sessions(endpoint, cluster_id, username, password)
+        except Exception as exc:
+            raise RuntimeError(f"Не удалось обновить сеансы целевого кластера: {exc}") from exc
         session_matches = [
             session for session in sessions
-            if isinstance(session, dict) and str(session.get("id", "")) == session_id
+            if isinstance(session, dict)
+            and str(session.get("session", session.get("session-id", ""))) == session_id
         ]
-        if len(session_matches) != 1 or str(session_matches[0].get("infobase_id", "")) != base_id:
+        if len(session_matches) != 1 or str(
+            session_matches[0].get("infobase", session_matches[0].get("infobase-id", ""))
+        ) != base_id:
             raise RuntimeError("Целевой сеанс устарел или принадлежит другой информационной базе")
+        expected_fields = {
+            "user_name": ("user-name", "user"),
+            "host": ("host", "computer"),
+            "app_id": ("app-id", "application"),
+        }
+        for field, candidates in expected_fields.items():
+            expected = str(payload.get(field) or "").strip()
+            if not expected:
+                continue
+            actual = next(
+                (str(session_matches[0].get(candidate) or "").strip() for candidate in candidates
+                 if session_matches[0].get(candidate) is not None),
+                "",
+            )
+            if actual.casefold() != expected.casefold():
+                raise RuntimeError("Целевой сеанс изменился после загрузки страницы")
         return endpoint, cluster_id, session_id
 
     def _enforce(
@@ -503,10 +591,14 @@ class ServerNodeRuntime:
             if not reason:
                 reason = "Сеанс завершён администратором"
             endpoint, cluster_id, session_id = self._validate_command_session(payload)
-            return self._terminate(endpoint, cluster_id, session_id, reason)
-        if kind in {"refresh_state", "restart_monitoring"}:
-            self.wake_event.set()
-            return "Выполнено"
+            result = self._terminate(endpoint, cluster_id, session_id, reason)
+            self._wake_local_monitor()
+            return result
+        if kind == "refresh_state":
+            return self._refresh_state_report()
+        if kind == "restart_monitoring":
+            self._wake_local_monitor()
+            return "Запрошено немедленное обновление локального состояния"
         if kind == "apply_settings":
             unsupported = sorted(set(payload) - {"companies"})
             if unsupported:
@@ -518,12 +610,12 @@ class ServerNodeRuntime:
                 raise RuntimeError("apply_settings: companies должен быть списком политик компаний")
             self.policy["companies"] = companies
             save_json(self.policy_path, self.policy)
-            self.wake_event.set()
+            self._wake_local_monitor()
             return "Политики компаний применены"
         if kind in {"enable_control", "disable_control"}:
             self.policy[CONTROL_FLAG] = kind == "enable_control"
             save_json(self.policy_path, self.policy)
-            self.wake_event.set()
+            self._wake_local_monitor()
             return (
                 "Контроль по политике Control Center включён"
                 if kind == "enable_control"
@@ -539,14 +631,14 @@ class ServerNodeRuntime:
             if len(bases) != len(raw_bases):
                 raise RuntimeError("Некорректный список баз компании")
             company_id = self.company_creator(str(payload.get("name", "")), bases)
-            self.wake_event.set()
+            self._wake_local_monitor()
             return f"Компания создана локально (ID {company_id})"
         if kind == "update_company":
             if self.company_updater is None:
                 raise RuntimeError("Редактирование локальных компаний недоступно в этой конфигурации Server Node")
             update = parse_update_company_payload(payload)
             result = str(self.company_updater(update) or "Изменения компании применены")
-            self.wake_event.set()
+            self._wake_local_monitor()
             return result
         raise RuntimeError("Команда не поддерживается Server Node")
 
@@ -559,6 +651,8 @@ class ServerNodeRuntime:
         # (re-registration, reinstalled center) starts a new ID namespace.
         namespace = hashlib.sha256(self.config.node_token.encode("utf-8")).hexdigest()[:16]
         for command in commands:
+            if self.stop_event.is_set():
+                return
             raw_id = command.get("id") if isinstance(command, dict) else None
             try:
                 command_id = 0 if isinstance(raw_id, bool) else int(raw_id)
@@ -598,6 +692,8 @@ class ServerNodeRuntime:
                     log.exception("Не удалось сохранить журнал выполненных команд")
             try:
                 client.acknowledge(self.config.node_id, self.config.node_token, command_id, success, result)
+            except NodeAuthorizationError:
+                raise
             except NodeApiError as exc:
                 log.warning("Не удалось подтвердить команду %s: %s", command_id, self._redact_secrets(exc))
 
@@ -628,10 +724,13 @@ class ServerNodeRuntime:
         self._update_collection_events(collection_errors)
         client = NodeApiClient(self.config.center_url, verify_tls=self.config.verify_tls)
         online = False
-        last_attempt = datetime.now(timezone.utc).isoformat()
         previous_status = load_json(self.status_path, {})
         if not isinstance(previous_status, dict):
             previous_status = {}
+        node_enabled = bool(previous_status.get("node_enabled", True)) if isinstance(previous_status, dict) else True
+        state_message = str(previous_status.get("state_message") or "") if isinstance(previous_status, dict) else ""
+        authorization_rejected = bool(previous_status.get("authorization_rejected", False)) if isinstance(previous_status, dict) else False
+        last_attempt = datetime.now(timezone.utc).isoformat()
         baseline_snapshot = load_json(self.data_dir / "last_connected_snapshot.json", None)
         heartbeat_snapshot = {
             **snapshot,
@@ -642,7 +741,11 @@ class ServerNodeRuntime:
             ],
         }
         try:
+            if self.stop_event.is_set():
+                raise NodeLinkStopped
             self._register(client)
+            if self.stop_event.is_set():
+                raise NodeLinkStopped
             heartbeat_payload = {
                 **self.identity(), "snapshot": heartbeat_snapshot, "error": self._last_error,
             }
@@ -657,24 +760,80 @@ class ServerNodeRuntime:
                 heartbeat_payload,
                 events=events,
             )
+            response_node_enabled = response.get("node_enabled", True)
+            if not isinstance(response_node_enabled, bool):
+                raise NodeApiError("Control Center вернул некорректное состояние Server Node")
+            node_enabled = response_node_enabled
+            state_message = (
+                "Узел отключён администратором в Control Center. Связь активна, но команды и политики отключены."
+                if not node_enabled else ""
+            )
+            authorization_rejected = False
+            if self.stop_event.is_set():
+                current_config = NodeConfig.load(self.config_path)
+                if not current_config.center_enabled:
+                    state_message = "Связь с Control Center отключена на Server Node. Локальный мониторинг продолжает работать."
+                # The administrator stopped the link while this request was in
+                # flight. Do not execute queued commands or acknowledge events.
+                online = False
+                response = {}
             if events:
-                try:
-                    self.event_outbox.acknowledge([str(item["event_id"]) for item in events])
-                except Exception:
-                    # Keep retryable events on disk when ack persistence fails.
-                    log.exception("Control Center принял события, но очередь не удалось обновить")
-            policy = dict(response.get("policy")) if isinstance(response.get("policy"), dict) else {}
-            commands = policy.pop("commands", [])
-            # The node-local control switch is owned by enable/disable_control.
-            policy.pop(CONTROL_FLAG, None)
-            self.policy.update(policy)
-            save_json(self.policy_path, self.policy)
-            self._commands(client, commands)
-            online = True
-            if snapshot_fresh:
-                save_json(self.data_dir / "last_connected_snapshot.json", snapshot)
+                if not self.stop_event.is_set():
+                    try:
+                        self.event_outbox.acknowledge([str(item["event_id"]) for item in events])
+                    except Exception:
+                        # Keep retryable events on disk when ack persistence fails.
+                        log.exception("Control Center принял события, но очередь не удалось обновить")
+            if not self.stop_event.is_set():
+                policy = dict(response.get("policy")) if isinstance(response.get("policy"), dict) else {}
+                commands = policy.pop("commands", [])
+                # The node-local control switch is owned by enable/disable_control.
+                policy.pop(CONTROL_FLAG, None)
+                if node_enabled:
+                    self.policy.update(policy)
+                else:
+                    # Do not keep applying a stale Control Center policy while
+                    # this node is disabled. Local company controls remain owned
+                    # by MonitorService and continue independently.
+                    self.policy["companies"] = []
+                save_json(self.policy_path, self.policy)
+                # A disabled node continues heartbeats so an administrator can
+                # re-enable it, but it never accepts commands or remote policy.
+                self._commands(client, commands if node_enabled else [])
+                if self.stop_event.is_set():
+                    current_config = NodeConfig.load(self.config_path)
+                    if not current_config.center_enabled:
+                        state_message = "Связь с Control Center отключена на Server Node. Локальный мониторинг продолжает работать."
+                    online = False
+                else:
+                    online = True
+                    if snapshot_fresh:
+                        save_json(self.data_dir / "last_connected_snapshot.json", snapshot)
+        except NodeLinkStopped:
+            current_config = NodeConfig.load(self.config_path)
+            if not current_config.center_enabled:
+                state_message = "Связь с Control Center отключена на Server Node. Локальный мониторинг продолжает работать."
+            online = False
+            self._last_error = ""
+        except NodeAuthorizationError as exc:
+            current_config = NodeConfig.load(self.config_path)
+            if self.stop_event.is_set() and not current_config.center_enabled:
+                self._last_error = ""
+                state_message = "Связь с Control Center отключена на Server Node. Локальный мониторинг продолжает работать."
+            else:
+                self._last_error = self._redact_secrets(exc)
+                authorization_rejected = True
+                state_message = self._last_error
+                self.config.center_enabled = False
+                self.config.save(self.config_path)
+                self.stop_event.set()
+                log.warning("Control Center отклонил регистрацию Server Node")
         except NodeApiError as exc:
-            self._last_error = self._redact_secrets(exc)
+            if self.stop_event.is_set() and not NodeConfig.load(self.config_path).center_enabled:
+                state_message = "Связь с Control Center отключена на Server Node. Локальный мониторинг продолжает работать."
+                self._last_error = ""
+            else:
+                self._last_error = self._redact_secrets(exc)
             log.warning("Control Center недоступен: %s", self._last_error)
         if snapshot_fresh:
             self._enforce(
@@ -685,6 +844,9 @@ class ServerNodeRuntime:
             )
         save_json(self.status_path, {
             "online": online, "error": self._last_error, "node_id": self.config.node_id,
+            "node_enabled": node_enabled,
+            "state_message": state_message,
+            "authorization_rejected": authorization_rejected,
             "center_url": self.config.center_url,
             "server_count": len(snapshot.get("servers", [])),
             "last_attempt": last_attempt,
